@@ -12,7 +12,9 @@ Zero third-party dependencies (Python 3 standard library only).
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -25,8 +27,9 @@ import time
 from typing import Any
 import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-BUNDLE_SCRIPT = REPO_ROOT / "hitchmesh" / "bundle.py"
+from . import bundle, paths
+
+REPO_ROOT = paths.REPO_ROOT
 
 DEFAULT_CONFIG_PATH = Path("~/.config/hc-case-store/config.json")
 DEFAULT_STATE_DIR = Path("~/.local/share/hc-cases")
@@ -660,7 +663,6 @@ def pack_into_spool(
     preset: str,
     with_diff: bool,
     no_live_bind: bool = False,
-    bundle_script: Path = BUNDLE_SCRIPT,
     gemini_dir: str | None = None,
     pi_dir: str | None = None,
 ) -> tuple[str, Path, dict[str, Any]]:
@@ -671,9 +673,7 @@ def pack_into_spool(
     spool_dir.mkdir(parents=True, exist_ok=True)
     bundle_zip = spool_dir / "bundle.zip"
 
-    cmd = [
-        sys.executable,
-        str(bundle_script),
+    argv = [
         "pack",
         "--task",
         task_id,
@@ -688,20 +688,30 @@ def pack_into_spool(
         "--json",
     ]
     if run_dir is not None:
-        cmd.extend(["--run-dir", str(run_dir)])
+        argv.extend(["--run-dir", str(run_dir)])
     if with_diff:
-        cmd.append("--with-diff")
+        argv.append("--with-diff")
     if no_live_bind:
-        cmd.append("--no-live-bind")
+        argv.append("--no-live-bind")
     if gemini_dir:
-        cmd.extend(["--gemini-dir", gemini_dir])
+        argv.extend(["--gemini-dir", gemini_dir])
     if pi_dir:
-        cmd.extend(["--pi-dir", pi_dir])
+        argv.extend(["--pi-dir", pi_dir])
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0 or not bundle_zip.is_file():
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = int(bundle.main(argv))
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        rc = 1
+        err_buf.write(str(exc))
+
+    if rc != 0 or not bundle_zip.is_file():
         shutil.rmtree(spool_dir, ignore_errors=True)
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        detail = err_buf.getvalue().strip() or out_buf.getvalue().strip() or f"exit {rc}"
         raise StoreError(f"hc-run-bundle pack failed: {detail}")
 
     case_manifest: dict[str, Any] = {}

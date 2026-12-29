@@ -14,18 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-SCRIPT_PATH = Path(__file__).resolve().parents[1] / "hitchmesh" / "orchestrator.py"
-
-
-def _load_module():
-    spec = importlib.util.spec_from_file_location("hc_subagent", SCRIPT_PATH)
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
-
-hc = _load_module()
+from hitchmesh import orchestrator as hc
 
 
 def _cp(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess:

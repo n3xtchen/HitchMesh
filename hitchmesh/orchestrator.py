@@ -18,6 +18,8 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import math
 import os
@@ -30,7 +32,9 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
+
+from . import bundle, case_store, paths
 
 SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
 SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
@@ -101,9 +105,7 @@ DEFAULT_CONFIG_PATH = Path("~/.config/hc-subagent/config.json")
 DEFAULT_INDEX_PATH = Path("~/.local/state/hc-subagent/index.json")
 KNOWN_CONFIG_KEYS = ("default_cli", "template_candidates", "cli_overrides", "no_space")
 KNOWN_CLI_OVERRIDE_KEYS = ("base_args", "readonly_args")
-SKILL_REPO_ROOT = Path(__file__).resolve().parents[1]
-HC_RUN_BUNDLE_SCRIPT = SKILL_REPO_ROOT / "hitchmesh" / "bundle.py"
-HC_CASE_STORE_SCRIPT = SKILL_REPO_ROOT / "hitchmesh" / "case_store.py"
+SKILL_REPO_ROOT = paths.REPO_ROOT
 
 
 def _utc_now_iso() -> str:
@@ -357,6 +359,19 @@ def collect_hc_subagent_version() -> Dict[str, Any]:
     return info
 
 
+def _call_in_process(fn: Callable[[List[str]], int], argv: List[str]) -> Tuple[int, str, str]:
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = int(fn(argv))
+    except SystemExit as exc:
+        rc = exc.code if isinstance(exc.code, int) else 1
+    except Exception as exc:
+        return 1, out_buf.getvalue(), f"{err_buf.getvalue()}{exc}".strip()
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
 def soft_register_task(
     task_id: str,
     run_dir: Path,
@@ -366,11 +381,9 @@ def soft_register_task(
     mode: str = "",
 ) -> None:
     """Non-blocking hook: register task run_dir into hc-case-store registry."""
-    if _archive_hooks_disabled() or not HC_CASE_STORE_SCRIPT.is_file():
+    if _archive_hooks_disabled():
         return
-    cmd = [
-        sys.executable,
-        str(HC_CASE_STORE_SCRIPT),
+    argv = [
         "register",
         "--task",
         task_id,
@@ -380,27 +393,22 @@ def soft_register_task(
         scope,
     ]
     if repo_root:
-        cmd.extend(["--repo-root", str(repo_root)])
+        argv.extend(["--repo-root", str(repo_root)])
     if project:
-        cmd.extend(["--project", project])
+        argv.extend(["--project", project])
     if mode:
-        cmd.extend(["--mode", mode])
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip()
-            eprint(f"warning: hc-case-store register skipped: {detail}")
-    except (OSError, subprocess.SubprocessError) as exc:
-        eprint(f"warning: hc-case-store register skipped: {exc}")
+        argv.extend(["--mode", mode])
+    rc, stdout, stderr = _call_in_process(case_store.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip()
+        eprint(f"warning: hc-case-store register skipped: {detail}")
 
 
 def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> None:
     """Non-blocking hook: persist live terminal->session mappings into sessions.json."""
-    if _archive_hooks_disabled() or not HC_RUN_BUNDLE_SCRIPT.is_file():
+    if _archive_hooks_disabled():
         return
-    cmd = [
-        sys.executable,
-        str(HC_RUN_BUNDLE_SCRIPT),
+    argv = [
         "bind",
         "--task",
         task_id,
@@ -408,23 +416,18 @@ def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> No
         cwd,
     ]
     if run_dir is not None:
-        cmd.extend(["--run-dir", str(run_dir)])
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
-        if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip()
-            eprint(f"warning: hc-run-bundle bind skipped: {detail}")
-    except (OSError, subprocess.SubprocessError) as exc:
-        eprint(f"warning: hc-run-bundle bind skipped: {exc}")
+        argv.extend(["--run-dir", str(run_dir)])
+    rc, stdout, stderr = _call_in_process(bundle.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip()
+        eprint(f"warning: hc-run-bundle bind skipped: {detail}")
 
 
 def soft_archive_task(task_id: str, cwd: str, run_dir: Path) -> Optional[str]:
     """Non-blocking hook: pack into local spool and trigger detached background upload."""
-    if _archive_hooks_disabled() or not HC_CASE_STORE_SCRIPT.is_file():
+    if _archive_hooks_disabled():
         return None
-    cmd = [
-        sys.executable,
-        str(HC_CASE_STORE_SCRIPT),
+    argv = [
         "archive",
         "--task",
         task_id,
@@ -435,16 +438,16 @@ def soft_archive_task(task_id: str, cwd: str, run_dir: Path) -> Optional[str]:
         "--async-upload",
         "--json",
     ]
+    rc, stdout, stderr = _call_in_process(case_store.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip()
+        eprint(f"warning: hc-case-store archive skipped: {detail}")
+        return None
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0:
-            detail = proc.stderr.strip() or proc.stdout.strip()
-            eprint(f"warning: hc-case-store archive skipped: {detail}")
-            return None
-        data = json.loads(proc.stdout)
+        data = json.loads(stdout)
         if isinstance(data, dict):
             return str(data.get("case_id") or "") or None
-    except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
+    except json.JSONDecodeError as exc:
         eprint(f"warning: hc-case-store archive skipped: {exc}")
     return None
 

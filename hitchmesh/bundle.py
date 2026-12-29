@@ -13,7 +13,9 @@ Zero third-party dependencies (Python 3 standard library only).
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
+import io
 import json
 import os
 from pathlib import Path
@@ -25,10 +27,10 @@ import tempfile
 from typing import Any
 import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parents[1]
-HC_SESSION_DIR = REPO_ROOT / "hitchmesh"
-AGY_EXTRACT_SCRIPT = REPO_ROOT / "hitchmesh" / "adapters" / "agy" / "extract.py"
-PI_EXTRACT_SCRIPT = REPO_ROOT / "hitchmesh" / "adapters" / "pi" / "extract.py"
+from . import paths, session
+from .adapters import get_adapter
+
+REPO_ROOT = paths.REPO_ROOT
 
 PROJECT_RUNS_DIRNAME = ".hc-runs"
 TMP_RUNS_ROOT = Path("/tmp") / "hc-runs"
@@ -238,36 +240,42 @@ def query_hc_session(
     wait_s: float = 0.0,
     socket_path: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Query active agent session via `hc-session` binary or sibling hc_session.py."""
-    bin_path = os.environ.get("HC_SESSION_BIN") or shutil.which("hc-session")
-    cmd: list[str]
-    if bin_path:
-        cmd = [bin_path, "get", terminal_id, "--wait", str(wait_s)]
-    else:
-        script = HC_SESSION_DIR / "session.py"
-        if not script.is_file():
-            return None, "hc-session command not found"
-        cmd = [sys.executable, str(script), "get", terminal_id, "--wait", str(wait_s)]
+    """Query active agent session in-process via `hitchmesh.session` (or legacy HC_SESSION_BIN)."""
+    argv = ["get", terminal_id, "--wait", str(wait_s)]
     if socket_path:
-        cmd.extend(["--socket", socket_path])
+        argv.extend(["--socket", socket_path])
+
+    bin_path = os.environ.get("HC_SESSION_BIN")
+    if bin_path:
+        try:
+            proc = subprocess.run(
+                [bin_path, *argv],
+                capture_output=True,
+                text=True,
+                timeout=max(10.0, wait_s + 10.0),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return None, str(exc)
+        returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
+    else:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                returncode = int(session.main(argv))
+        except SystemExit as exc:
+            returncode = exc.code if isinstance(exc.code, int) else 1
+        except Exception as exc:
+            return None, str(exc)
+        stdout, stderr = out_buf.getvalue(), err_buf.getvalue()
+
+    if returncode != 0:
+        err = (stderr or stdout).strip()
+        return None, err or f"hc-session exited with {returncode}"
 
     try:
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=max(10.0, wait_s + 10.0),
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return None, str(exc)
-
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout).strip()
-        return None, err or f"hc-session exited with {proc.returncode}"
-
-    try:
-        data = json.loads(proc.stdout)
+        data = json.loads(stdout)
     except json.JSONDecodeError as exc:
         return None, f"invalid hc-session JSON: {exc}"
     if not isinstance(data, dict):
@@ -489,22 +497,20 @@ def bind_sessions(
 # ---------------------------------------------------------------------------
 
 
-def _export_via_extract_script(
-    script_path: Path,
-    dir_flag: str,
+def _export_via_adapter(
+    adapter_name: str,
     dir_value: str | None,
     binding: dict[str, Any],
     dest_dir: Path,
     *,
     preset: str,
     redact_home: bool,
-    missing_status: str,
-    missing_hint: str = "",
 ) -> dict[str, Any]:
-    if not script_path.is_file():
+    adapter = get_adapter(adapter_name)
+    if adapter is None:
         return {
             "status": "error",
-            "detail": f"{script_path.name} not found at {script_path}",
+            "detail": f"adapter '{adapter_name}' not registered",
         }
 
     sid = str(binding.get("session_id") or "")
@@ -512,10 +518,10 @@ def _export_via_extract_script(
 
     with tempfile.TemporaryDirectory(prefix="hc-bundle-extract-") as tmp:
         tmp_out = Path(tmp) / "bundle"
-        cmd = [sys.executable, str(script_path)]
+        argv: list[str] = []
         if dir_value:
-            cmd.extend([dir_flag, dir_value])
-        cmd.extend(
+            argv.extend([adapter.dir_flag, dir_value])
+        argv.extend(
             [
                 "bundle",
                 "--id",
@@ -527,24 +533,27 @@ def _export_via_extract_script(
             ]
         )
         if redact_home:
-            cmd.append("--redact-home")
+            argv.append("--redact-home")
 
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
         try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                timeout=60,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
+            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+                rc = int(adapter.extract_cli(argv))
+        except SystemExit as exc:
+            rc = exc.code if isinstance(exc.code, int) else 1
+        except Exception as exc:
             return {"status": "error", "detail": str(exc)}
 
-        if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout).strip()
-            detail = f"{err} {missing_hint}".strip() if err else (missing_hint or f"{script_path.name} exited with {proc.returncode}")
+        if rc != 0:
+            err = (err_buf.getvalue() or out_buf.getvalue()).strip()
+            detail = (
+                f"{err} {adapter.missing_hint}".strip()
+                if err
+                else (adapter.missing_hint or f"{adapter.name} adapter exited with {rc}")
+            )
             return {
-                "status": missing_status,
+                "status": adapter.missing_status,
                 "detail": detail,
             }
 
@@ -587,21 +596,18 @@ def export_pi_session(
     redact_home: bool,
     pi_dir: str | None,
 ) -> dict[str, Any]:
-    return _export_via_extract_script(
-        PI_EXTRACT_SCRIPT,
-        "--pi-dir",
+    return _export_via_adapter(
+        "pi",
         pi_dir,
         binding,
         dest_dir,
         preset=preset,
         redact_home=redact_home,
-        missing_status="no_session_flag",
-        missing_hint="(pi may have been started with --no-session)",
     )
 
 
 # ---------------------------------------------------------------------------
-# Antigravity (agy) session adapter (delegates to tools/agy-session-extract)
+# Antigravity (agy) session adapter (registered in hitchmesh.adapters)
 # ---------------------------------------------------------------------------
 
 
@@ -613,15 +619,13 @@ def export_agy_session(
     redact_home: bool,
     gemini_dir: str | None,
 ) -> dict[str, Any]:
-    return _export_via_extract_script(
-        AGY_EXTRACT_SCRIPT,
-        "--gemini-dir",
+    return _export_via_adapter(
+        "agy",
         gemini_dir,
         binding,
         dest_dir,
         preset=preset,
         redact_home=redact_home,
-        missing_status="missing_session",
     )
 
 

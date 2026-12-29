@@ -1,25 +1,87 @@
-"""Top-level CLI entry point for HitchMesh (placeholder expanded in stages 2-4)."""
+"""Top-level CLI entry point for HitchMesh (`hm`)."""
 
 from __future__ import annotations
 
-import argparse
+import subprocess
 import sys
 
-from . import __version__
+from . import __version__, bundle, case_store, herdr, orchestrator, paths, session
+from .adapters import get_adapter, list_adapters
+
+ORCHESTRATOR_COMMANDS = frozenset(
+    {"init", "spawn", "wait", "status", "cleanup", "list", "prune"}
+)
+
+
+def _version_string() -> str:
+    commit = ""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(paths.REPO_ROOT), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if proc.returncode == 0:
+            commit = proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if commit:
+        return f"hitchmesh {__version__} ({commit})"
+    return f"hitchmesh {__version__}"
+
+
+def _print_help() -> None:
+    agents = ", ".join(a.name for a in list_adapters())
+    print(
+        "Usage: hm <command> [args...]\n\n"
+        "Commands:\n"
+        "  init, spawn, wait, status, cleanup, list, prune  Orchestrate sub-agents\n"
+        "  term <subcommand> [args...]                      Pass through to herdr-core (hc)\n"
+        "  session <subcommand> [args...]                   Query terminal session records\n"
+        "  bundle <subcommand> [args...]                    Bind and pack run bundles\n"
+        "  case <subcommand> [args...]                      Manage local/remote case archive\n"
+        f"  extract <agent> [args...]                        Extract sessions ({agents})\n"
+        "  version                                          Show version information\n"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="hm", description="HitchMesh CLI")
-    parser.add_argument("--version", action="version", version=f"hitchmesh {__version__}")
-    subparsers = parser.add_subparsers(dest="command")
-    subparsers.add_parser("version", help="Show version information")
-
-    args = parser.parse_args(argv)
-    if args.command == "version":
-        print(f"hitchmesh {__version__}")
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help"):
+        _print_help()
         return 0
-    parser.print_help()
-    return 0
+    cmd, rest = args[0], args[1:]
+    if cmd in ("version", "--version"):
+        print(_version_string())
+        return 0
+    if cmd in ORCHESTRATOR_COMMANDS:
+        return int(orchestrator.main([cmd, *rest]))
+    if cmd == "term":
+        return int(herdr.term_cli(rest))
+    if cmd == "session":
+        return int(session.main(rest))
+    if cmd == "bundle":
+        return int(bundle.main(rest))
+    if cmd == "case":
+        return int(case_store.main(rest))
+    if cmd == "extract":
+        if not rest or rest[0] in ("-h", "--help"):
+            names = ", ".join(a.name for a in list_adapters())
+            print(f"Usage: hm extract <agent> [args...]\nAgents: {names}")
+            return 0 if rest else 2
+        agent_name, agent_args = rest[0], rest[1:]
+        adapter = get_adapter(agent_name)
+        if adapter is None:
+            names = ", ".join(a.name for a in list_adapters())
+            print(f"hm extract: unknown agent '{agent_name}' (available: {names})", file=sys.stderr)
+            return 2
+        return int(adapter.extract_cli(agent_args))
+
+    print(f"hm: unknown command '{cmd}'", file=sys.stderr)
+    _print_help()
+    return 2
 
 
 if __name__ == "__main__":

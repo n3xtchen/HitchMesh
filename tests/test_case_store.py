@@ -75,7 +75,7 @@ class TestHcCaseStore(unittest.TestCase):
         if env_extra:
             env.update(env_extra)
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, "-m", "hitchmesh", "case", *args],
             capture_output=True,
             text=True,
             env=env,

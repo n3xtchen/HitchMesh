@@ -290,7 +290,7 @@ sys.exit(1)
 
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
-            [sys.executable, str(SCRIPT), *args],
+            [sys.executable, "-m", "hitchmesh", "bundle", *args],
             capture_output=True,
             text=True,
             env=self.env,
