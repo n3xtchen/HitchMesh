@@ -347,7 +347,7 @@ def collect_hc_subagent_version() -> Dict[str, Any]:
         if branch.returncode == 0 and branch.stdout.strip():
             info["branch"] = branch.stdout.strip()
         status = subprocess.run(
-            ["git", "-C", str(SKILL_REPO_ROOT), "status", "--porcelain", "--", "skills/hc-subagent"],
+            ["git", "-C", str(SKILL_REPO_ROOT), "status", "--porcelain", "--", "hitchmesh", "skills/hitchmesh"],
             capture_output=True,
             text=True,
             timeout=3,
@@ -360,16 +360,7 @@ def collect_hc_subagent_version() -> Dict[str, Any]:
 
 
 def _call_in_process(fn: Callable[[List[str]], int], argv: List[str]) -> Tuple[int, str, str]:
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-            rc = int(fn(argv))
-    except SystemExit as exc:
-        rc = exc.code if isinstance(exc.code, int) else 1
-    except Exception as exc:
-        return 1, out_buf.getvalue(), f"{err_buf.getvalue()}{exc}".strip()
-    return rc, out_buf.getvalue(), err_buf.getvalue()
+    return bundle.call_in_process(fn, argv)
 
 
 def soft_register_task(

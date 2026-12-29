@@ -17,8 +17,6 @@ import zipfile
 
 from hitchmesh import bundle as hc_run_bundle  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parents[1] / "hitchmesh" / "bundle.py"
-
 
 def make_executable(path: Path, content: str) -> None:
     path.write_text(content, encoding="utf-8")
@@ -713,6 +711,23 @@ class AtomicOutputTests(unittest.TestCase):
             self.assertFalse((out_dir / "sentinel.txt").exists())
             self.assertEqual((out_dir / "new.txt").read_text(encoding="utf-8"), "new-content")
             self.assertEqual([p.name for p in root.iterdir() if ".tmp." in p.name or ".bak." in p.name], [])
+
+    def test_call_in_process_system_exit_semantics(self) -> None:
+        self.assertEqual(hc_run_bundle.call_in_process(lambda _: (_ for _ in ()).throw(SystemExit(None)), [])[0], 0)
+        self.assertEqual(hc_run_bundle.call_in_process(lambda _: (_ for _ in ()).throw(SystemExit(0)), [])[0], 0)
+        self.assertEqual(hc_run_bundle.call_in_process(lambda _: (_ for _ in ()).throw(SystemExit(2)), [])[0], 2)
+        self.assertEqual(hc_run_bundle.call_in_process(lambda _: (_ for _ in ()).throw(SystemExit(True)), [])[0], 1)
+        rc, _, err = hc_run_bundle.call_in_process(lambda _: (_ for _ in ()).throw(SystemExit("boom")), [])
+        self.assertEqual(rc, 1)
+        self.assertIn("boom", err)
+
+    def test_query_hc_session_in_process_branch(self) -> None:
+        payload = {"agent": "pi", "session_id": "s-inproc", "terminal_id": "t9"}
+        with mock.patch.dict(os.environ, {"HC_SESSION_BIN": ""}, clear=False):
+            with mock.patch.object(hc_run_bundle.session, "main", side_effect=lambda argv: (print(json.dumps(payload)), 0)[1]):
+                data, err = hc_run_bundle.query_hc_session("t9", wait_s=0.0)
+        self.assertEqual(err, "")
+        self.assertEqual(data, payload)
 
 
 if __name__ == "__main__":

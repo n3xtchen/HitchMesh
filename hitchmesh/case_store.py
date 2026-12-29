@@ -27,7 +27,7 @@ import time
 from typing import Any
 import zipfile
 
-from . import bundle, paths
+from . import bundle, herdr, paths
 
 REPO_ROOT = paths.REPO_ROOT
 
@@ -698,20 +698,11 @@ def pack_into_spool(
     if pi_dir:
         argv.extend(["--pi-dir", pi_dir])
 
-    out_buf = io.StringIO()
-    err_buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-            rc = int(bundle.main(argv))
-    except SystemExit as exc:
-        rc = exc.code if isinstance(exc.code, int) else 1
-    except Exception as exc:
-        rc = 1
-        err_buf.write(str(exc))
+    rc, stdout_str, stderr_str = bundle.call_in_process(bundle.main, argv)
 
     if rc != 0 or not bundle_zip.is_file():
         shutil.rmtree(spool_dir, ignore_errors=True)
-        detail = err_buf.getvalue().strip() or out_buf.getvalue().strip() or f"exit {rc}"
+        detail = stderr_str.strip() or stdout_str.strip() or f"exit {rc}"
         raise StoreError(f"hc-run-bundle pack failed: {detail}")
 
     case_manifest: dict[str, Any] = {}
@@ -750,19 +741,32 @@ def spawn_async_upload(
 ) -> None:
     cmd = [
         sys.executable,
-        str(Path(__file__).resolve()),
-        "upload-one",
-        "--case",
-        case_id,
-        "--state-dir",
-        str(state_dir),
+        "-m",
+        "hitchmesh",
+        "case",
     ]
     if config_path:
         cmd.extend(["--config", config_path])
+    if state_dir:
+        cmd.extend(["--state-dir", str(state_dir)])
     if remote:
         cmd.extend(["--remote", remote])
+    cmd.extend(
+        [
+            "upload-one",
+            "--case",
+            case_id,
+        ]
+    )
+    env = os.environ.copy()
+    repo_root_str = str(paths.REPO_ROOT)
+    existing_py_path = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = (
+        f"{repo_root_str}{os.pathsep}{existing_py_path}" if existing_py_path else repo_root_str
+    )
     subprocess.Popen(
         cmd,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -778,10 +782,10 @@ def spawn_async_upload(
 
 def list_live_hc_tasks() -> set[str] | None:
     """Return task IDs with live hc terminals, or None if hc is unavailable."""
-    if not shutil.which("hc"):
+    if not herdr.find_hc_bin():
         return None
     try:
-        proc = subprocess.run(["hc", "ls", "--json"], capture_output=True, text=True, check=False)
+        proc = herdr.run_hc(["ls", "--json"], capture_output=True, text=True, check=False)
     except OSError:
         return None
     if proc.returncode != 0:

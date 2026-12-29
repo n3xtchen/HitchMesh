@@ -14,7 +14,6 @@ import unittest
 import zipfile
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = REPO_ROOT / "hitchmesh" / "case_store.py"
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -309,6 +308,54 @@ class TestHcCaseStore(unittest.TestCase):
         payload = json.loads(pull.stdout)
         self.assertEqual([x["case_id"] for x in payload["baseline"]], ["20261220-100000__demo__old"])
         self.assertEqual([x["case_id"] for x in payload["candidates"]], ["20261226-100000__demo__new"])
+
+    def test_archive_async_upload_from_external_cwd(self) -> None:
+        ext_cwd = self.root / "other-cwd"
+        ext_cwd.mkdir()
+        env = dict(os.environ)
+        env["HC_SUBAGENT_TMP_ROOT"] = str(self.tmp_runs)
+        env["HC_CASES_STATE_DIR"] = str(self.state_dir)
+        env["HC_CASES_LEDGER_DIR"] = str(self.ledger_dir)
+        env["PYTHONPATH"] = str(REPO_ROOT)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "hitchmesh",
+                "case",
+                "--remote",
+                str(self.remote_dir),
+                "archive",
+                "--task",
+                "demo-task",
+                "--cwd",
+                str(self.repo),
+                "--run-dir",
+                str(self.run_dir),
+                "--no-live-bind",
+                "--async-upload",
+                "--json",
+            ],
+            cwd=str(ext_cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = json.loads(proc.stdout)
+        case_id = data["case_id"]
+        spool_meta = self.state_dir / "spool" / case_id / "spool-meta.json"
+        deadline = time.time() + 10.0
+        uploaded = False
+        while time.time() < deadline:
+            if spool_meta.is_file():
+                meta = json.loads(spool_meta.read_text(encoding="utf-8"))
+                if meta.get("status") == "uploaded":
+                    uploaded = True
+                    break
+            time.sleep(0.1)
+        self.assertTrue(uploaded, f"async upload did not finish in time; meta exists={spool_meta.is_file()}")
 
 
 if __name__ == "__main__":

@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import io
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 from hitchmesh import cli
 from hitchmesh.adapters import get_adapter, list_adapters
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class TestCliAndAdapters(unittest.TestCase):
@@ -36,11 +41,22 @@ class TestCliAndAdapters(unittest.TestCase):
             self.assertIn(token, text)
 
     def test_cli_unknown_command_returns_2(self) -> None:
+        out = io.StringIO()
         err = io.StringIO()
-        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
             rc = cli.main(["does-not-exist"])
         self.assertEqual(rc, 2)
         self.assertIn("unknown command", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+
+    def test_cli_extract_missing_agent_prints_usage_to_stderr(self) -> None:
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+            rc = cli.main(["extract"])
+        self.assertEqual(rc, 2)
+        self.assertIn("Usage: hm extract", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
 
     def test_cli_extract_unknown_agent_returns_2(self) -> None:
         err = io.StringIO()
@@ -55,3 +71,26 @@ class TestCliAndAdapters(unittest.TestCase):
             rc = cli.main(["term", "--help"])
         self.assertEqual(rc, 0)
         self.assertIn("hm term", out.getvalue())
+
+    def test_bin_hm_entrypoint(self) -> None:
+        bin_hm = REPO_ROOT / "bin" / "hm"
+        proc = subprocess.run(
+            [str(bin_hm), "version"],
+            cwd="/tmp",
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("hitchmesh", proc.stdout)
+
+    def test_python_module_entrypoint(self) -> None:
+        proc = subprocess.run(
+            [sys.executable, "-m", "hitchmesh", "version"],
+            cwd=str(REPO_ROOT),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("hitchmesh", proc.stdout)

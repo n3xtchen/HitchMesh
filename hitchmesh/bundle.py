@@ -24,13 +24,37 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from typing import Any
+from typing import Any, Callable
 import zipfile
 
-from . import paths, session
+from . import herdr, paths, session
 from .adapters import get_adapter
 
 REPO_ROOT = paths.REPO_ROOT
+
+
+def call_in_process(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[int, str, str]:
+    """Invoke a CLI `main(argv)` function in-process with accurate SystemExit handling."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            raw_rc = fn(argv)
+        rc = 0 if raw_rc is None else int(raw_rc)
+    except SystemExit as exc:
+        if exc.code is None:
+            rc = 0
+        elif isinstance(exc.code, bool):
+            rc = 1 if exc.code else 0
+        elif isinstance(exc.code, int):
+            rc = exc.code
+        else:
+            err_buf.write(f"{exc.code}\n")
+            rc = 1
+    except Exception as exc:
+        err_buf.write(f"{exc}\n")
+        return 1, out_buf.getvalue(), err_buf.getvalue()
+    return rc, out_buf.getvalue(), err_buf.getvalue()
 
 PROJECT_RUNS_DIRNAME = ".hc-runs"
 TMP_RUNS_ROOT = Path("/tmp") / "hc-runs"
@@ -172,7 +196,7 @@ def atomic_write_json(path: Path, data: Any) -> None:
 
 
 def hc_bin_path() -> str | None:
-    return os.environ.get("HC_BIN") or shutil.which("hc")
+    return herdr.find_hc_bin()
 
 
 def query_hc_ls() -> list[dict[str, Any]]:
@@ -259,16 +283,7 @@ def query_hc_session(
             return None, str(exc)
         returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
     else:
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-                returncode = int(session.main(argv))
-        except SystemExit as exc:
-            returncode = exc.code if isinstance(exc.code, int) else 1
-        except Exception as exc:
-            return None, str(exc)
-        stdout, stderr = out_buf.getvalue(), err_buf.getvalue()
+        returncode, stdout, stderr = call_in_process(session.main, argv)
 
     if returncode != 0:
         err = (stderr or stdout).strip()
@@ -535,18 +550,10 @@ def _export_via_adapter(
         if redact_home:
             argv.append("--redact-home")
 
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
-                rc = int(adapter.extract_cli(argv))
-        except SystemExit as exc:
-            rc = exc.code if isinstance(exc.code, int) else 1
-        except Exception as exc:
-            return {"status": "error", "detail": str(exc)}
+        rc, stdout_str, stderr_str = call_in_process(adapter.extract_cli, argv)
 
         if rc != 0:
-            err = (err_buf.getvalue() or out_buf.getvalue()).strip()
+            err = (stderr_str or stdout_str).strip()
             detail = (
                 f"{err} {adapter.missing_hint}".strip()
                 if err
@@ -848,7 +855,7 @@ def collect_hc_subagent_version(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
         if branch.returncode == 0 and branch.stdout.strip():
             info["branch"] = branch.stdout.strip()
         status = subprocess.run(
-            ["git", "-C", str(repo_root), "status", "--porcelain", "--", "skills/hc-subagent"],
+            ["git", "-C", str(repo_root), "status", "--porcelain", "--", "hitchmesh", "skills/hitchmesh"],
             capture_output=True,
             text=True,
             check=False,
@@ -992,21 +999,18 @@ def cmd_pack(args: argparse.Namespace) -> int:
 
             dest = stage_root / "sessions" / name
             agent = str(binding.get("agent") or "")
-            if agent == "agy":
-                export_info = export_agy_session(
+            dir_overrides = {
+                "agy": args.gemini_dir,
+                "pi": args.pi_dir,
+            }
+            if get_adapter(agent) is not None:
+                export_info = _export_via_adapter(
+                    agent,
+                    dir_overrides.get(agent),
                     binding,
                     dest,
                     preset=preset,
                     redact_home=redact_home,
-                    gemini_dir=args.gemini_dir,
-                )
-            elif agent == "pi":
-                export_info = export_pi_session(
-                    binding,
-                    dest,
-                    preset=preset,
-                    redact_home=redact_home,
-                    pi_dir=args.pi_dir,
                 )
             else:
                 export_info = {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import tempfile
 
 # Resolve repository root from package directory without relative depth indexing.
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -62,4 +63,4 @@ def default_cases_state_dir() -> Path:
 
 
 def default_tmp_runs_root() -> Path:
-    return Path("/tmp") / "hc-runs"
+    return Path(tempfile.gettempdir()) / "hc-runs"

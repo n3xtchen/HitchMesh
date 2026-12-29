@@ -32,7 +32,7 @@ def _version_string() -> str:
     return f"hitchmesh {__version__}"
 
 
-def _print_help() -> None:
+def _print_help(stream=None) -> None:
     agents = ", ".join(a.name for a in list_adapters())
     print(
         "Usage: hm <command> [args...]\n\n"
@@ -43,7 +43,8 @@ def _print_help() -> None:
         "  bundle <subcommand> [args...]                    Bind and pack run bundles\n"
         "  case <subcommand> [args...]                      Manage local/remote case archive\n"
         f"  extract <agent> [args...]                        Extract sessions ({agents})\n"
-        "  version                                          Show version information\n"
+        "  version                                          Show version information\n",
+        file=stream or sys.stdout,
     )
 
 
@@ -69,7 +70,8 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "extract":
         if not rest or rest[0] in ("-h", "--help"):
             names = ", ".join(a.name for a in list_adapters())
-            print(f"Usage: hm extract <agent> [args...]\nAgents: {names}")
+            stream = sys.stdout if rest else sys.stderr
+            print(f"Usage: hm extract <agent> [args...]\nAgents: {names}", file=stream)
             return 0 if rest else 2
         agent_name, agent_args = rest[0], rest[1:]
         adapter = get_adapter(agent_name)
@@ -80,7 +82,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(adapter.extract_cli(agent_args))
 
     print(f"hm: unknown command '{cmd}'", file=sys.stderr)
-    _print_help()
+    _print_help(stream=sys.stderr)
     return 2
 
 

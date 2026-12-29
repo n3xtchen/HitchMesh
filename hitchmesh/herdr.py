@@ -23,13 +23,17 @@ TERM_SUBCOMMANDS = (
 )
 
 
-def resolve_hc_bin() -> str:
-    """Resolve the `hc` binary path honoring `HC_BIN`."""
+def find_hc_bin() -> str | None:
+    """Return the `hc` binary path honoring `HC_BIN`, or None if not found."""
     override = os.environ.get("HC_BIN", "").strip()
     if override:
         return override
-    found = shutil.which("hc")
-    return found or "hc"
+    return shutil.which("hc")
+
+
+def resolve_hc_bin() -> str:
+    """Resolve the `hc` binary path honoring `HC_BIN`, defaulting to `'hc'`."""
+    return find_hc_bin() or "hc"
 
 
 def run_hc(
