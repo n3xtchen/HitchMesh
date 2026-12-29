@@ -9,11 +9,9 @@ import json
 import math
 import os
 import re
-import shlex
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -217,139 +215,6 @@ def cmd_get(args: argparse.Namespace) -> int:
     return 1
 
 
-def _resolve_hooks_target(config_path: Path) -> Path:
-    return config_path.resolve() if config_path.is_symlink() else config_path
-
-
-def _load_hooks_json(config_path: Path) -> tuple[Path, bool, dict[str, Any]]:
-    write_path = _resolve_hooks_target(config_path)
-    exists = write_path.exists()
-    if not exists:
-        return write_path, False, {}
-    try:
-        raw = write_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise RuntimeError(f"failed to read {config_path}: {exc}") from exc
-    try:
-        data = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"failed to parse {config_path}: {exc}") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError(f"{config_path} root must be a JSON object")
-    return write_path, True, data
-
-
-def _write_hooks_json_atomic(write_path: Path, exists: bool, data: dict[str, Any]) -> None:
-    if exists:
-        ts = time.strftime("%Y%m%d%H%M%S", time.gmtime())
-        backup_path = write_path.with_name(f"{write_path.name}.bak.{ts}")
-        idx = 1
-        while backup_path.exists():
-            backup_path = write_path.with_name(f"{write_path.name}.bak.{ts}.{idx}")
-            idx += 1
-        shutil.copy2(write_path, backup_path)
-        print(f"Backed up {write_path} -> {backup_path}")
-
-    payload = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    write_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(write_path.parent), prefix=".hooks.json.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload)
-        if exists:
-            shutil.copymode(write_path, tmp_name)
-        else:
-            os.chmod(tmp_name, 0o644)
-        os.replace(tmp_name, write_path)
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
-def _check_parent_creatable(target: Path) -> None:
-    cur = target.parent
-    while not cur.exists() and not cur.is_symlink():
-        parent = cur.parent
-        if parent == cur:
-            break
-        cur = parent
-    if cur.is_symlink() and not cur.exists():
-        raise RuntimeError(f"parent path is a broken symlink: {cur}")
-    if cur.exists() and not cur.is_dir():
-        raise RuntimeError(f"parent path is not a directory: {cur}")
-    if cur.exists() and not os.access(cur, os.W_OK | os.X_OK):
-        raise RuntimeError(f"parent directory is not writable: {cur}")
-
-
-def cmd_hooks(args: argparse.Namespace) -> int:
-    action = args.action
-    config_path = Path(args.config)
-    try:
-        if action == "validate":
-            for p in args.check_parent or []:
-                target_p = Path(p)
-                if target_p == config_path:
-                    target_p = _resolve_hooks_target(config_path)
-                _check_parent_creatable(target_p)
-            _load_hooks_json(config_path)
-            return 0
-
-        if action == "install":
-            if not args.hook_script:
-                raise RuntimeError("--hook-script is required for install")
-            hook_cmd = f'HM_SESSION_AGENT_PID="$PPID" /bin/sh {shlex.quote(args.hook_script)}'
-            desired_group = {
-                "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 10}],
-                "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 10}],
-            }
-            write_path, exists, data = _load_hooks_json(config_path)
-            if data.get("hitchmesh-session") == desired_group:
-                print(f"hooks.json already up to date: {config_path}")
-                return 0
-            if args.dry_run:
-                verb = "update" if exists else "create"
-                print(f"[dry-run] {verb} {config_path} (group: hitchmesh-session, backup before change)")
-                return 0
-            data["hitchmesh-session"] = desired_group
-            _write_hooks_json_atomic(write_path, exists, data)
-            print(f"Updated {config_path} with hitchmesh-session group")
-            return 0
-
-        if action == "uninstall":
-            write_path, exists, data = _load_hooks_json(config_path)
-            if not exists:
-                print(f"hooks.json target does not exist: {config_path}")
-                return 0
-            if "hitchmesh-session" not in data:
-                print(f"hitchmesh-session group not present in {config_path}")
-                return 0
-            if args.dry_run:
-                print(f"[dry-run] remove hitchmesh-session group from {config_path} (backup before change)")
-                return 0
-            del data["hitchmesh-session"]
-            _write_hooks_json_atomic(write_path, exists, data)
-            print(f"Removed hitchmesh-session group from {config_path}")
-            return 0
-
-        if action == "verify":
-            write_path, exists, data = _load_hooks_json(config_path)
-            if args.present:
-                if not exists or "hitchmesh-session" not in data:
-                    raise RuntimeError(f"hitchmesh-session group missing from {config_path}")
-            else:
-                if exists and "hitchmesh-session" in data:
-                    raise RuntimeError(f"hitchmesh-session group still present in {config_path}")
-            return 0
-
-        raise RuntimeError(f"unknown _hooks action: {action}")
-    except (OSError, RuntimeError) as exc:
-        sys.stderr.write(f"hm session _hooks: {exc}\n")
-        return 1
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="hm session",
@@ -370,15 +235,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override hc socket path used to locate the session record",
     )
     p_get.set_defaults(func=cmd_get)
-
-    p_hooks = sub.add_parser("_hooks")
-    p_hooks.add_argument("--action", required=True, choices=["validate", "install", "uninstall", "verify"])
-    p_hooks.add_argument("--config", required=True)
-    p_hooks.add_argument("--hook-script", default=None)
-    p_hooks.add_argument("--check-parent", action="append", default=[])
-    p_hooks.add_argument("--dry-run", action="store_true")
-    p_hooks.add_argument("--present", action="store_true")
-    p_hooks.set_defaults(func=cmd_hooks)
     return parser
 
 

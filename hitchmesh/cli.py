@@ -7,6 +7,7 @@ import sys
 
 from . import __version__, bundle, case_store, herdr, orchestrator, paths, session
 from .adapters import get_adapter, list_adapters
+from .ops import doctor, install, migrate
 
 ORCHESTRATOR_COMMANDS = frozenset(
     {"init", "spawn", "wait", "status", "cleanup", "list", "prune"}
@@ -43,6 +44,10 @@ def _print_help(stream=None) -> None:
         "  bundle <subcommand> [args...]                    Bind and pack run bundles\n"
         "  case <subcommand> [args...]                      Manage local/remote case archive\n"
         f"  extract <agent> [args...]                        Extract sessions ({agents})\n"
+        "  install [component...] [--dry-run]               Install cli, hooks, mods, skills\n"
+        "  uninstall [component...] [--dry-run]             Uninstall cli, hooks, mods, skills\n"
+        "  doctor [--json]                                  Run read-only environment diagnostics\n"
+        "  migrate --from-hc [--dry-run|--rollback ID]      Migrate or roll back legacy hc-* setup\n"
         "  version                                          Show version information\n",
         file=stream or sys.stdout,
     )
@@ -67,6 +72,14 @@ def main(argv: list[str] | None = None) -> int:
         return int(bundle.main(rest))
     if cmd == "case":
         return int(case_store.main(rest))
+    if cmd == "install":
+        return int(install.install_main(rest))
+    if cmd == "uninstall":
+        return int(install.uninstall_main(rest))
+    if cmd == "doctor":
+        return int(doctor.doctor_main(rest))
+    if cmd == "migrate":
+        return int(migrate.migrate_main(rest))
     if cmd == "extract":
         if not rest or rest[0] in ("-h", "--help"):
             names = ", ".join(a.name for a in list_adapters())

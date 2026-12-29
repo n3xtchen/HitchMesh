@@ -20,8 +20,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AGY_HOOK = REPO_ROOT / "hitchmesh" / "adapters" / "agy" / "hook.sh"
 CLI_SCRIPT = REPO_ROOT / "hitchmesh" / "session.py"
-INSTALL_SH = REPO_ROOT / "hitchmesh" / "ops" / "install.sh"
-UNINSTALL_SH = REPO_ROOT / "hitchmesh" / "ops" / "uninstall.sh"
+BIN_HM = REPO_ROOT / "bin" / "hm"
 PI_EXT = REPO_ROOT / "hitchmesh" / "adapters" / "pi" / "extension.ts"
 
 
@@ -540,13 +539,13 @@ assert r.stdout == "{{}}\\n"
         )
 
         # Dry run makes no changes.
-        subprocess.run(["/bin/sh", str(INSTALL_SH), "--dry-run"], env=env, check=True, capture_output=True)
-        self.assertFalse((bin_dir / "hc-session").exists())
+        subprocess.run([str(BIN_HM), "install", "hooks", "--dry-run"], env=env, check=True, capture_output=True)
+        self.assertFalse((hooks_dir / "hm-session-agy.sh").exists())
         self.assertEqual(json.loads(real_hooks_cfg.read_text("utf-8")), original)
 
         # Install twice (idempotent).
-        subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, check=True, capture_output=True)
-        subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, check=True, capture_output=True)
+        subprocess.run([str(BIN_HM), "install", "hooks"], env=env, check=True, capture_output=True)
+        subprocess.run([str(BIN_HM), "install", "hooks"], env=env, check=True, capture_output=True)
 
         # Symlink preserved and mode preserved (0644).
         self.assertTrue(hooks_cfg_link.is_symlink())
@@ -571,19 +570,18 @@ assert r.stdout == "{{}}\\n"
         self.assertEqual(len(backups), 1)
 
         # Uninstall dry-run makes no changes.
-        subprocess.run(["/bin/sh", str(UNINSTALL_SH), "--dry-run"], env=env, check=True, capture_output=True)
-        self.assertTrue((bin_dir / "hc-session").exists())
+        subprocess.run([str(BIN_HM), "uninstall", "hooks", "--dry-run"], env=env, check=True, capture_output=True)
+        self.assertTrue((hooks_dir / "hm-session-agy.sh").exists())
         self.assertIn("hitchmesh-session", json.loads(real_hooks_cfg.read_text("utf-8")))
 
         # Uninstall twice (idempotent).
-        subprocess.run(["/bin/sh", str(UNINSTALL_SH)], env=env, check=True, capture_output=True)
-        subprocess.run(["/bin/sh", str(UNINSTALL_SH)], env=env, check=True, capture_output=True)
+        subprocess.run([str(BIN_HM), "uninstall", "hooks"], env=env, check=True, capture_output=True)
+        subprocess.run([str(BIN_HM), "uninstall", "hooks"], env=env, check=True, capture_output=True)
 
         self.assertTrue(hooks_cfg_link.is_symlink())
         self.assertEqual(stat.S_IMODE(real_hooks_cfg.stat().st_mode), 0o644)
-        self.assertFalse((bin_dir / "hc-session").exists())
-        self.assertFalse((hooks_dir / "hc-session-agy.sh").exists())
-        self.assertFalse((pi_ext_dir / "hc-session.ts").exists())
+        self.assertFalse((hooks_dir / "hm-session-agy.sh").exists())
+        self.assertFalse((pi_ext_dir / "hm-session.ts").exists())
         after = json.loads(real_hooks_cfg.read_text("utf-8"))
         self.assertIn("existing-group", after)
         self.assertNotIn("hitchmesh-session", after)
@@ -606,19 +604,18 @@ assert r.stdout == "{{}}\\n"
         )
 
         # Install fails before copying any files (no partial install).
-        r_in = subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, capture_output=True, text=True)
+        r_in = subprocess.run([str(BIN_HM), "install", "hooks"], env=env, capture_output=True, text=True)
         self.assertNotEqual(r_in.returncode, 0)
         self.assertNotIn("ImportError", r_in.stderr)
         self.assertNotIn("ImportError", r_in.stdout)
-        self.assertFalse((bin_dir / "hc-session").exists())
-        self.assertFalse((hooks_dir / "hc-session-agy.sh").exists())
-        self.assertFalse((pi_ext_dir / "hc-session.ts").exists())
+        self.assertFalse((hooks_dir / "hm-session-agy.sh").exists())
+        self.assertFalse((pi_ext_dir / "hm-session.ts").exists())
 
         # Uninstall fails before deleting any existing script files (no dangling hooks).
         hooks_dir.mkdir(parents=True)
-        hook_file = hooks_dir / "hc-session-agy.sh"
+        hook_file = hooks_dir / "hm-session-agy.sh"
         hook_file.write_text("#!/bin/sh\n", encoding="utf-8")
-        r_un = subprocess.run(["/bin/sh", str(UNINSTALL_SH)], env=env, capture_output=True, text=True)
+        r_un = subprocess.run([str(BIN_HM), "uninstall", "hooks"], env=env, capture_output=True, text=True)
         self.assertNotEqual(r_un.returncode, 0)
         self.assertNotIn("ImportError", r_un.stderr)
         self.assertNotIn("ImportError", r_un.stdout)
@@ -648,15 +645,12 @@ assert r.stdout == "{{}}\\n"
                     "HC_SESSION_PI_EXT_DIR": str(pi_ext_dir),
                 }
             )
-            res = subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, capture_output=True, text=True)
+            res = subprocess.run([str(BIN_HM), "install", "hooks"], env=env, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
             self.assertNotIn("ImportError", res.stderr)
             self.assertNotIn("ImportError", res.stdout)
-            self.assertIn("[stage:preflight]", res.stdout)
-            self.assertNotIn("[stage:execute]", res.stdout)
-            self.assertFalse((bin_dir / "hc-session").exists())
-            self.assertFalse((hooks_dir / "hc-session-agy.sh").exists())
-            self.assertFalse((pi_ext_dir / "hc-session.ts").exists())
+            self.assertFalse((hooks_dir / "hm-session-agy.sh").exists())
+            self.assertFalse((pi_ext_dir / "hm-session.ts").exists())
         finally:
             ro_dir.chmod(0o755)
 

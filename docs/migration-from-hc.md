@@ -104,7 +104,7 @@ hm doctor
 
 若 `hm` 自身因环境异常无法运行，可直接从备份目录恢复：
 
-1. 将 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/backups/<backup-id>/hooks.json` 覆盖回 `~/.gemini/config/hooks.json`。
+1. 将 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/backups/<backup-id>/files/hooks.json` 覆盖回 `~/.gemini/config/hooks.json`。
 2. 从备份目录还原 `hc-session-agy.sh`、`hc-session.ts` 与旧软链。
 3. 移除 `~/.local/bin/{hm,hitchmesh}`、`~/.config/herdr-app/mods/hitchmesh-handoff` 与 `~/.agents/skills/hitchmesh`。
 
