@@ -1,0 +1,11 @@
+{
+  "task_id": "demo-single-pass",
+  "repo_root": "/workspace/demo-repo",
+  "workdir": "/workspace/demo-repo",
+  "created_at": "2026-12-28T01:00:00Z",
+  "updated_at": "2026-12-28T01:22:00Z",
+  "terminals": [
+    { "terminal_id": "t-demo-s1", "role": "dev", "cli": "codex", "model": "gpt-5.4", "cwd": "/workspace/demo-repo" },
+    { "terminal_id": "t-demo-s2", "role": "review", "cli": "agy", "model": "gemini-pro", "read_only": true, "cwd": "/workspace/demo-repo" }
+  ]
+}

@@ -1,0 +1,38 @@
+{
+  "place": "none",
+  "focusable": true,
+  "palette": [
+    {
+      "title": "Subagent Handoffs (Tab)",
+      "command": "tab.new",
+      "args": { "name": "Handoffs", "mod": "subagent-handoff" },
+      "words": "hc subagent handoff review dev coord"
+    },
+    {
+      "title": "Subagent Handoffs (Split Right)",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "subagent-handoff" },
+      "words": "hc subagent handoff split"
+    },
+    {
+      "title": "Subagent Handoffs (Demo)",
+      "command": "tab.new",
+      "args": {
+        "name": "Handoffs Demo",
+        "mod": "subagent-handoff",
+        "props": { "demo": true }
+      },
+      "words": "hc subagent handoff demo fixture sample"
+    },
+    {
+      "title": "Subagent Handoffs (Demo · Split Right)",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "subagent-handoff",
+        "props": { "demo": true }
+      },
+      "words": "hc subagent handoff demo split narrow"
+    }
+  ]
+}

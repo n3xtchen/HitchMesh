@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# hc-subagent 本地运行产物目录
+.hc-runs/
+
+# herdr-app Mod 本机生成类型定义与报错产物
+herdr-mods/*/gpui-kit.d.ts
+herdr-mods/*/*.error

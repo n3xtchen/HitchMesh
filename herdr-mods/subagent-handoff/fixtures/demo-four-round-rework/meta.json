@@ -1,0 +1,11 @@
+{
+  "task_id": "demo-four-round-rework",
+  "repo_root": "/workspace/demo-repo",
+  "workdir": "/workspace/demo-repo",
+  "created_at": "2026-12-28T02:10:00Z",
+  "updated_at": "2026-12-28T03:05:00Z",
+  "terminals": [
+    { "terminal_id": "t-demo-dev", "role": "dev", "cli": "codex", "model": "gpt-5.4", "cwd": "/workspace/demo-repo" },
+    { "terminal_id": "t-demo-rev", "role": "review", "cli": "agy", "model": "gemini-pro", "read_only": true, "cwd": "/workspace/demo-repo" }
+  ]
+}

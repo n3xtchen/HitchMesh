@@ -1,0 +1,6 @@
+{
+  "sessions": [
+    { "role": "dev", "terminal_id": "t-demo-dev", "agent": "codex" },
+    { "role": "review", "terminal_id": "t-demo-rev", "agent": "agy" }
+  ]
+}
