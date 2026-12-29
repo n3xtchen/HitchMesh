@@ -977,7 +977,7 @@ class TestRegressions(unittest.TestCase):
                 redirect_stdout(out),
                 mock.patch.dict(os.environ, {"HC_SUBAGENT_INDEX_PATH": str(index_file)}),
                 mock.patch.object(hc, "soft_register_task"),
-                mock.patch.object(hc, "collect_hc_subagent_version", return_value={"commit": "abc"}),
+                mock.patch.object(hc, "collect_hitchmesh_version", return_value={"commit": "abc"}),
             ):
                 rc = hc.main(
                     [
@@ -999,7 +999,7 @@ class TestRegressions(unittest.TestCase):
             task_md = (run_dir / "task.md").read_text(encoding="utf-8")
             self.assertIn("ADR-004 单通道等待", task_md)
             self.assertIn("retro_recommended", task_md)
-            self.assertIn("hc keys", task_md)
+            self.assertIn("hm term keys", task_md)
             meta = json.loads((run_dir / "meta.json").read_text(encoding="utf-8"))
             self.assertEqual(meta["task_id"], "demo-task")
             self.assertEqual(meta["terminals"], [])
@@ -1056,7 +1056,7 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
             out = io.StringIO()
             with (
                 redirect_stdout(out),
-                mock.patch.object(hc, "collect_hc_subagent_version", return_value={"commit": "abc"}),
+                mock.patch.object(hc, "collect_hitchmesh_version", return_value={"commit": "abc"}),
             ):
                 rc = hc.main(
                     [
@@ -1213,7 +1213,7 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
             ),
             redirect_stdout(io.StringIO()),
             redirect_stderr(err),
-            mock.patch.object(hc, "collect_hc_subagent_version", return_value={}),
+            mock.patch.object(hc, "collect_hitchmesh_version", return_value={}),
         ):
             rc = hc.main(
                 ["init", "--task", "still-works", "--run-dir", str(self.root / "r2"), "--json"]

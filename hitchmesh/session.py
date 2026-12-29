@@ -18,12 +18,18 @@ import time
 from pathlib import Path
 from typing import Any
 
+if __package__:
+    from . import compat, paths
+else:
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    from hitchmesh import compat, paths
+
 
 def cache_dir() -> Path:
-    env = os.environ.get("HC_SESSION_CACHE_DIR")
+    env = compat.get_env("HM_SESSION_CACHE_DIR")
     if env:
         return Path(env)
-    return Path.home() / ".cache" / "hc-session"
+    return paths.default_session_cache_dir()
 
 
 def resolve_socket(explicit: str | None = None) -> str:
@@ -189,7 +195,7 @@ def cmd_get(args: argparse.Namespace) -> int:
     terminal_id = args.terminal_id
     wait_s = args.wait
     if not math.isfinite(wait_s) or wait_s < 0:
-        sys.stderr.write("hc-session: --wait must be a finite number >= 0\n")
+        sys.stderr.write("hm session: --wait must be a finite number >= 0\n")
         return 2
 
     socket_val = resolve_socket(args.socket)
@@ -207,7 +213,7 @@ def cmd_get(args: argparse.Namespace) -> int:
             break
         time.sleep(min(0.2, remaining))
 
-    sys.stderr.write(f"hc-session: {last_reason}\n")
+    sys.stderr.write(f"hm session: {last_reason}\n")
     return 1
 
 
@@ -294,22 +300,22 @@ def cmd_hooks(args: argparse.Namespace) -> int:
         if action == "install":
             if not args.hook_script:
                 raise RuntimeError("--hook-script is required for install")
-            hook_cmd = f'HC_SESSION_AGENT_PID="$PPID" /bin/sh {shlex.quote(args.hook_script)}'
+            hook_cmd = f'HM_SESSION_AGENT_PID="$PPID" /bin/sh {shlex.quote(args.hook_script)}'
             desired_group = {
                 "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 10}],
                 "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 10}],
             }
             write_path, exists, data = _load_hooks_json(config_path)
-            if data.get("hc-session") == desired_group:
+            if data.get("hitchmesh-session") == desired_group:
                 print(f"hooks.json already up to date: {config_path}")
                 return 0
             if args.dry_run:
                 verb = "update" if exists else "create"
-                print(f"[dry-run] {verb} {config_path} (group: hc-session, backup before change)")
+                print(f"[dry-run] {verb} {config_path} (group: hitchmesh-session, backup before change)")
                 return 0
-            data["hc-session"] = desired_group
+            data["hitchmesh-session"] = desired_group
             _write_hooks_json_atomic(write_path, exists, data)
-            print(f"Updated {config_path} with hc-session group")
+            print(f"Updated {config_path} with hitchmesh-session group")
             return 0
 
         if action == "uninstall":
@@ -317,36 +323,36 @@ def cmd_hooks(args: argparse.Namespace) -> int:
             if not exists:
                 print(f"hooks.json target does not exist: {config_path}")
                 return 0
-            if "hc-session" not in data:
-                print(f"hc-session group not present in {config_path}")
+            if "hitchmesh-session" not in data:
+                print(f"hitchmesh-session group not present in {config_path}")
                 return 0
             if args.dry_run:
-                print(f"[dry-run] remove hc-session group from {config_path} (backup before change)")
+                print(f"[dry-run] remove hitchmesh-session group from {config_path} (backup before change)")
                 return 0
-            del data["hc-session"]
+            del data["hitchmesh-session"]
             _write_hooks_json_atomic(write_path, exists, data)
-            print(f"Removed hc-session group from {config_path}")
+            print(f"Removed hitchmesh-session group from {config_path}")
             return 0
 
         if action == "verify":
             write_path, exists, data = _load_hooks_json(config_path)
             if args.present:
-                if not exists or "hc-session" not in data:
-                    raise RuntimeError(f"hc-session group missing from {config_path}")
+                if not exists or "hitchmesh-session" not in data:
+                    raise RuntimeError(f"hitchmesh-session group missing from {config_path}")
             else:
-                if exists and "hc-session" in data:
-                    raise RuntimeError(f"hc-session group still present in {config_path}")
+                if exists and "hitchmesh-session" in data:
+                    raise RuntimeError(f"hitchmesh-session group still present in {config_path}")
             return 0
 
         raise RuntimeError(f"unknown _hooks action: {action}")
     except (OSError, RuntimeError) as exc:
-        sys.stderr.write(f"hc-session _hooks: {exc}\n")
+        sys.stderr.write(f"hm session _hooks: {exc}\n")
         return 1
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hc-session",
+        prog="hm session",
         description="Look up active agy/pi session IDs for herdr-core (hc) terminals.",
     )
     sub = parser.add_subparsers(dest="command", required=True, metavar="{get}")

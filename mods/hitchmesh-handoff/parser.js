@@ -1,6 +1,48 @@
-// Pure parsing and state-merging helpers for hc-subagent .hc-runs/<task-id>/ artifacts.
+// Pure parsing and state-merging helpers for HitchMesh .hm-runs/<task-id>/ artifacts.
 // Produces a unified task-graph model compatible with both single-worker flows (Phase 1)
 // and future parallel subtask DAG flows via tasks.json (Phase 2).
+
+// Centralized legacy read-compatibility layer (ADR-0002 section 6).
+// All legacy `hc.*`, `.hc-runs`/`.hc-run`, and `hc-subagent` index strings live here only.
+export const PROJECT_RUNS_DIRNAME = ".hm-runs";
+export const RUNS_DIR_NAMES = [".hm-runs", ".hc-runs", ".hc-run"];
+export const INDEX_REL = ".local/state/hitchmesh/index.json";
+export const INDEX_DIR_REL = ".local/state/hitchmesh";
+export const LEGACY_INDEX_REL = ".local/state/hc-subagent/index.json";
+
+const LEGACY_LABEL_MAP = {
+  "hm.task": "hc.task",
+  "hm.role": "hc.role",
+  "hm.parent": "hc.parent",
+  "hm.worker": "hc.worker",
+  "hm.round": "hc.round",
+};
+
+export function readCompatLabel(labels, key) {
+  if (!labels || typeof labels !== "object") return undefined;
+  if (labels[key] !== undefined && labels[key] !== null && labels[key] !== "") {
+    return labels[key];
+  }
+  const legacyKey = LEGACY_LABEL_MAP[key];
+  if (legacyKey && labels[legacyKey] !== undefined && labels[legacyKey] !== null && labels[legacyKey] !== "") {
+    return labels[legacyKey];
+  }
+  return undefined;
+}
+
+export function isRunsContainerStatus(status) {
+  return Boolean(status && RUNS_DIR_NAMES.includes(status));
+}
+
+export function isRunDirUnderFolder(runDir, folder) {
+  if (!runDir || !folder) return false;
+  if (runDir === folder) return true;
+  return RUNS_DIR_NAMES.some((dirName) => runDir.startsWith(`${folder}/${dirName}/`));
+}
+
+export function getIndexRels() {
+  return [INDEX_REL, LEGACY_INDEX_REL];
+}
 
 const ROUND_FILE_RE = /^([a-z0-9-]+?)(-prompt)?-r(\d+)\.md$/;
 
@@ -321,18 +363,18 @@ export function buildTaskModel({
     }
   }
 
-  // Merge live herdr-core terminals matching hc.task === taskId
+  // Merge live herdr-core terminals matching hm.task (compat hc.task) === taskId
   const taskTerminals = liveTerminals.filter(
-    (t) => t?.state === "live" && t?.labels?.["hc.task"] === taskId
+    (t) => t?.state === "live" && readCompatLabel(t?.labels, "hm.task") === taskId
   );
   for (const t of taskTerminals) {
-    const role = t.labels?.["hc.role"] || "dev";
-    const worker = t.labels?.["hc.worker"];
+    const role = readCompatLabel(t.labels, "hm.role") || "dev";
+    const worker = readCompatLabel(t.labels, "hm.worker");
     const actorId = worker ? `worker-${worker}` : role;
     const actor = ensureActor(actorId);
     actor.terminal = t;
     if (t.address) {
-      const roundTag = Number(t.labels?.["hc.round"]) || null;
+      const roundTag = Number(readCompatLabel(t.labels, "hm.round")) || null;
       if (!actor.sessions.some((x) => (x.terminal_id || x.address) === t.address && (x.round ?? null) === roundTag)) {
         actor.sessions.push({ terminal_id: t.address, role, round: roundTag });
       }
@@ -357,7 +399,7 @@ export function buildTaskModel({
     expanded = false;
     for (const t of liveTerminals) {
       if (!t || t.state !== "live" || !t.address) continue;
-      if (t.labels?.["hc.task"]) continue;
+      if (readCompatLabel(t.labels, "hm.task")) continue;
       if (auxSeen.has(t.address)) continue;
       if (t.parent && knownTaskAddrs.has(t.parent)) {
         auxSeen.add(t.address);

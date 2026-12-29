@@ -28,7 +28,7 @@ class PiAdapter:
             InstallAsset(
                 source=ADAPTER_DIR / "extension.ts",
                 target_kind="pi-extension",
-                target_name="hc-session.ts",
+                target_name="hm-session.ts",
             )
         ]
 

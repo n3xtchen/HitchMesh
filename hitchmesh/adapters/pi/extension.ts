@@ -1,4 +1,4 @@
-// hc-session extension for pi (pi-coding-agent).
+// hitchmesh-session extension for pi (pi-coding-agent).
 // Records the current pi session id for the enclosing herdr-core (hc) terminal.
 // @ts-nocheck
 
@@ -24,7 +24,8 @@ function resolveSocket(): string {
 }
 
 function getCacheDir(): string {
-  return process.env.HC_SESSION_CACHE_DIR || path.join(os.homedir(), ".cache", "hc-session");
+  const xdgCache = process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache");
+  return process.env.HM_SESSION_CACHE_DIR || path.join(xdgCache, "hitchmesh", "sessions");
 }
 
 function logError(msg: string): void {

@@ -1,6 +1,6 @@
 # 角色 Prompt 模板与交接产物格式
 
-本文档供 `hc-subagent` 在单兵模式（`review` / `fix`）和三角色串联模式（`orchestrate`）中按需复用。`<run_dir>` 默认为 `<主仓根目录>/.hc-runs/<task-id>`（非 Git 目录回退 `/tmp/hc-runs/<task-id>`，也可通过 `--run-dir` 显式指定）。写入 `<run_dir>/` 时替换尖括号占位符即可。
+本文档供 `hitchmesh`（`hm`）在单兵模式（`review` / `fix`）和三角色串联模式（`orchestrate`）中按需复用。`<run_dir>` 默认为 `<主仓根目录>/.hm-runs/<task-id>`（非 Git 目录回退 `${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>`，也可通过 `--run-dir` 显式指定）。写入 `<run_dir>/` 时替换尖括号占位符即可。
 
 ## 1. 单兵模式模板
 
@@ -28,7 +28,7 @@
 - 每条问题必须给出：文件路径、符号名与位置、根因、具体修改建议。
 - 明确结论：是否存在 `P0` 或 `P1` 阻断项（`PASS` 或 `CHANGES_REQUESTED`），不引入任何人工 HTML 尾标。
 - **ADR-002 + ADR-004 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<report_path>`（避免触发权限弹窗）；直接在终端输出完整的结构化 Markdown 评审报告。
-- **单通道等待约定**：输出完整报告后直接结束本轮对话进入 `idle` 待命即可，**不要调用 `hc send`** 回执（父侧通过 `hc-subagent.py wait --capture-review --read-lines 700` 停稳等待、采集并代写报告）。
+- **单通道等待约定**：输出完整报告后直接结束本轮对话进入 `idle` 待命即可，**不要调用 `hm term send`** 回执（父侧通过 `hm wait --capture-review --read-lines 700` 停稳等待、采集并代写报告）。
 ```
 
 ### 1.2 局部实现与修复模板（fix）
@@ -56,7 +56,7 @@
 ## 输出与汇报要求
 
 - 若配置了报告文件 `<report_path>`，在其中列出：改动文件清单、核心修改说明、实际验证命令及完整通过/失败输出（不引入人工尾标）。
-- **单通道等待约定**：完成修改、验证并写完报告（如有）后直接结束本轮对话进入 `idle` 待命即可，**不要调用 `hc send`**（父侧通过 `hc-subagent.py wait` 检测 `idle` 并校验落盘产物与验证字段）。
+- **单通道等待约定**：完成修改、验证并写完报告（如有）后直接结束本轮对话进入 `idle` 待命即可，**不要调用 `hm term send`**（父侧通过 `hm wait` 检测 `idle` 并校验落盘产物与验证字段）。
 ```
 
 ## 2. 三角色串联模式模板（orchestrate）
@@ -73,36 +73,36 @@
 ## 必读输入
 
 - 首先完整阅读 `<run_dir>/task.md`，获取冻结后的目标、允许修改范围、验收命令、最大轮次（`max_rounds`，默认 `3`）、运行目录 `<run_dir>` 及 L0 地址 `<L0_ID>`。
-- 本技能脚本路径：`<skill_dir>/scripts/hc-subagent.py`。
+- 统一 CLI：`hm`。
 
 ## 硬性边界
 
-- 允许：拉起并管理本任务下的 L2 终端（`dev` 与 `review`）；读取运行产物与 `git status` / `git diff` 核验事实；在只读 `review` 停稳后由 `hc-subagent.py wait` 采集并代写 `review-r<N>.md`。
+- 允许：拉起并管理本任务下的 L2 终端（`dev` 与 `review`）；读取运行产物与 `git status` / `git diff` 核验事实；在只读 `review` 停稳后由 `hm wait` 采集并代写 `review-r<N>.md`。
 - 禁止：亲自编辑仓库业务代码；执行 `git commit`、`git push`、`git worktree add` 或任何分支写操作；允许 L2 再拉起子代理。
 - 禁止：在未停稳 `dev` 前同时唤醒 `review` 访问同一工作区（必须严格串行）。
-- 禁止：使用 `hc keys` 替 L2 批准写文件或越权命令弹窗。
+- 禁止：使用 `hm term keys` 替 L2 批准写文件或越权命令弹窗。
 
 ## 协调流程（第 N = 1..max_rounds 轮）
 
 1. **派发或唤醒 `dev`**：
-    - 第 1 轮：准备 `<run_dir>/dev-prompt-r1.md`，使用脚本启动 `dev`：
-      `python3 <skill_dir>/scripts/hc-subagent.py spawn --role dev --task <task-id> --cwd <workdir> --prompt-file <run_dir>/dev-prompt-r1.md <可选 dev CLI/模型覆写>`
-    - 若 `first_message.sent` 为 `false`，先用 `hc read <dev_addr>` 排查启动弹窗后再决定下一步。
-    - 第 N > 1 轮（落盘 + 复用活终端）：先将本轮返修指令写入 `<run_dir>/dev-prompt-r<N>.md`，再向活 `dev` 终端发送简短触发消息：`hc send <dev_addr> "Round N rework: read <run_dir>/dev-prompt-r<N>.md ..."`。
+    - 第 1 轮：准备 `<run_dir>/dev-prompt-r1.md`，使用 `hm` 启动 `dev`：
+      `hm spawn --role dev --task <task-id> --cwd <workdir> --prompt-file <run_dir>/dev-prompt-r1.md <可选 dev CLI/模型覆写>`
+    - 若 `first_message.sent` 为 `false`，先用 `hm term read <task-id>/dev` 排查启动弹窗后再决定下一步。
+    - 第 N > 1 轮（落盘 + 复用活终端）：先将本轮返修指令写入 `<run_dir>/dev-prompt-r<N>.md`，再向活 `dev` 终端发送简短触发消息：`hm term send <task-id>/dev "Round N rework: read <run_dir>/dev-prompt-r<N>.md ..."`。
 2. **单通道等待并校验 `dev` 产物**：
-    - 使用 `hc-subagent.py wait` 等待 `dev` 进入 `idle`/`done` 并自动完成存在性、大小、`mtime` 新鲜度与原生验证字段校验（禁止 `sleep` 轮询或依赖人工尾标）：
-      `python3 <skill_dir>/scripts/hc-subagent.py wait --task <task-id> --role dev --expect dev-r<N>.md --profile dev --timeout 180 --json`
-    - 若返回非 0（如 `blocked`、`error`、`timeout` 或产物校验失败），先执行 `hc read <dev_addr> --lines 100` 诊断；严禁使用 `hc keys` 替 L2 放行写文件或越权弹窗。
+    - 使用 `hm wait` 等待 `dev` 进入 `idle`/`done` 并自动完成存在性、大小、`mtime` 新鲜度与原生验证字段校验（禁止 `sleep` 轮询或依赖人工尾标）：
+      `hm wait --task <task-id> --role dev --expect dev-r<N>.md --profile dev --timeout 180 --json`
+    - 若返回非 0（如 `blocked`、`error`、`timeout` 或产物校验失败），先执行 `hm term read <task-id>/dev --lines 100` 诊断；严禁使用 `hm term keys` 替 L2 放行写文件或越权弹窗。
     - 校验通过后读取 `<run_dir>/dev-r<N>.md` 确认改动文件、验收命令与实际输出符合 `task.md`；若发现本地环境差异，将实测通过命令透传给后续轮次与 `review`。
 3. **派发或唤醒 `review`**：
     - 确认 `dev` 已停稳且没有在运行命令后，再唤醒 `review`。
-    - 第 1 轮：准备 `<run_dir>/review-prompt-r1.md`，使用脚本启动只读 `review`：
-      `python3 <skill_dir>/scripts/hc-subagent.py spawn --role review --task <task-id> --cwd <workdir> --prompt-file <run_dir>/review-prompt-r1.md <可选 review CLI/模型覆写>`
+    - 第 1 轮：准备 `<run_dir>/review-prompt-r1.md`，使用 `hm` 启动只读 `review`：
+      `hm spawn --role review --task <task-id> --cwd <workdir> --prompt-file <run_dir>/review-prompt-r1.md <可选 review CLI/模型覆写>`
     - 第 N > 1 轮（落盘 + 复用活终端）：先将本轮复审指令写入 `<run_dir>/review-prompt-r<N>.md`，再向活 `review` 终端发送简短触发消息；仅当上轮触发大幅返工或需要异构模型二审时，才新开干净评审终端（可指定新 `--name` 与新模型）。
 4. **单通道等待、采集并判定 `review`**：
-    - 使用 `hc-subagent.py wait` 等待 `review` 停稳；只读 `review` 在终端输出完整 Markdown 报告时，由脚本通过 `hc read --lines 700` 自动采集、校验结论字段并原子代写 `<run_dir>/review-r<N>.md`（若目标文件已新鲜且有效则直接复用）：
-      `python3 <skill_dir>/scripts/hc-subagent.py wait --task <task-id> --role review --expect review-r<N>.md --profile review --capture-review --read-lines 700 --timeout 180 --json`
-    - 若校验失败（如缺少 `PASS`/`FAIL`/`CHANGES_REQUESTED`/`APPROVE` 或 `blocked`/`error`），脚本不会写坏文件；先执行 `hc read <review_addr> --lines 100` 诊断后再决策。
+    - 使用 `hm wait` 等待 `review` 停稳；只读 `review` 在终端输出完整 Markdown 报告时，由脚本通过 `--read-lines 700` 自动采集、校验结论字段并原子代写 `<run_dir>/review-r<N>.md`（若目标文件已新鲜且有效则直接复用）：
+      `hm wait --task <task-id> --role review --expect review-r<N>.md --profile review --capture-review --read-lines 700 --timeout 180 --json`
+    - 若校验失败（如缺少 `PASS`/`FAIL`/`CHANGES_REQUESTED`/`APPROVE` 或 `blocked`/`error`），脚本不会写坏文件；先执行 `hm term read <task-id>/review --lines 100` 诊断后再决策。
     - 读取 `<run_dir>/review-r<N>.md`，核对 `P0`/`P1` 清零情况与复核证据：
         - **达标**：无 `P0`/`P1` 阻断项，且 `dev-r<N>.md` 中所有验收命令均实际通过 → 编写 `<run_dir>/final.md`（必须包含 `status` 与 `retro_recommended` 字段），向 `<L0_ID>` 汇报 `done`，保留所有活终端待命。
         - **未达标且 N < max_rounds**：进入第 N+1 轮返修。
@@ -112,13 +112,13 @@
 
 - 达标完成；
 - 达到 `max_rounds` 仍有未收敛的 `P0`/`P1`；
-- 任一 L2 进入 `blocked`（需要人工确认/权限）或 `error`（先 `hc read` 诊断并在 `final.md` 写明上下文）；
+- 任一 L2 进入 `blocked`（需要人工确认/权限）或 `error`（先 `hm term read` 诊断并在 `final.md` 写明上下文）；
 - 发现需要扩大修改范围、新建 worktree，或需要执行 Git 写操作。
 
 ## 最终汇报
 
 将完整总结写入 `<run_dir>/final.md`，然后执行：
-`hc send <L0_ID> "<done|blocked|escalated>: <一句话结论>; details in <run_dir>/final.md"`
+`hm term send <L0_ID> "<done|blocked|escalated>: <一句话结论>; details in <run_dir>/final.md"`
 ```
 
 ### 2.2 L2 开发者首轮模板（dev-r1）
@@ -142,15 +142,15 @@
 2. 交付前重点自检：跨模块/跨特性状态残留、读写或导入导出对称性（往返验证）、边界条件与时间/时钟源一致性，以及参数校验前置与默认值陷阱。
 3. 在修改后实际运行 `task.md` 中规定的全部验收命令（优先无缓存参数）并记录原始输出；若本机环境存在差异，如实记录原始报错与实际可运行命令，严禁伪造通过。
 4. 将本轮结果写入 `<run_dir>/dev-r1.md`（格式包含：改动文件清单、核心变更说明、实际验证命令与输出、未尽事项；不引入任何人工 HTML 尾标）。
-5. 写完 `<run_dir>/dev-r1.md` 后直接结束本轮对话进入 `idle` 待命（**不要调用 `hc send`**，也勿退出进程；若遇真实阻塞需人工确认，可在报告与终端输出中写明原因并停在 `idle`）。
+5. 写完 `<run_dir>/dev-r1.md` 后直接结束本轮对话进入 `idle` 待命（**不要调用 `hm term send`**，也勿退出进程；若遇真实阻塞需人工确认，可在报告与终端输出中写明原因并停在 `idle`）。
 ```
 
 ### 2.3 L2 开发者返修消息模板（dev-rN，先落盘再复用终端）
 
-第 N（`N > 1`）轮由 `coord` 先将本轮返修要求写入 `<run_dir>/dev-prompt-r<N>.md`，再通过 `hc send` 触发活 `dev` 终端：
+第 N（`N > 1`）轮由 `coord` 先将本轮返修要求写入 `<run_dir>/dev-prompt-r<N>.md`，再通过 `hm term send` 触发活 `dev` 终端：
 
 ```text
-Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md, fix all P0/P1 findings within the scope of <run_dir>/task.md, re-run verification commands, write <run_dir>/dev-r<N>.md (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hc send.
+Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md, fix all P0/P1 findings within the scope of <run_dir>/task.md, re-run verification commands, write <run_dir>/dev-r<N>.md (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hm term send.
 ```
 
 ### 2.4 L2 评审者首轮模板（review-r1）
@@ -173,15 +173,15 @@ Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md
 2. 逐项核对改动是否越界、逻辑是否正确、跨特性状态交互是否残留、读写/导入导出格式是否对称、测试断言是否真实覆盖负向与回查分支（识别假绿测试），并独立复跑验证命令。
 3. 生成按 `P0`（阻断）/ `P1`（主要）/ `P2`（次要）分级、包含明确结论（`PASS` 或 `CHANGES_REQUESTED`）的结构化 Markdown 评审报告（不引入人工 HTML 尾标）：
     - **ADR-002 + ADR-004 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<run_dir>/review-r1.md`（避免触发权限弹窗）；直接在终端输出完整评审报告。
-4. 输出完整报告后直接结束本轮对话进入 `idle` 待命（**不要调用 `hc send`**，也勿退出进程；由 `coord` 通过 `hc-subagent.py wait --capture-review --read-lines 700` 采集并代写 `review-r1.md`）。
+4. 输出完整报告后直接结束本轮对话进入 `idle` 待命（**不要调用 `hm term send`**，也勿退出进程；由 `coord` 通过 `hm wait --capture-review --read-lines 700` 采集并代写 `review-r1.md`）。
 ```
 
 ### 2.5 L2 评审者复审消息模板（review-rN，先落盘再复用终端）
 
-第 N（`N > 1`）轮由 `coord` 先将本轮复审要求写入 `<run_dir>/review-prompt-r<N>.md`，再通过 `hc send` 触发活 `review` 终端：
+第 N（`N > 1`）轮由 `coord` 先将本轮复审要求写入 `<run_dir>/review-prompt-r<N>.md`，再通过 `hm term send` 触发活 `review` 终端：
 
 ```text
-Round N re-review: Read <run_dir>/review-prompt-r<N>.md and <run_dir>/dev-r<N>.md, inspect the current workspace diff/files against <run_dir>/review-r<N-1>.md, and verify each previous P0/P1 finding plus test evidence. Under strict read-only mode (--mode plan / --exclude-tools edit,write / --sandbox read-only), do NOT call file-write tools—print the full structured Markdown review report with an explicit PASS or CHANGES_REQUESTED verdict directly in the terminal (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hc send.
+Round N re-review: Read <run_dir>/review-prompt-r<N>.md and <run_dir>/dev-r<N>.md, inspect the current workspace diff/files against <run_dir>/review-r<N-1>.md, and verify each previous P0/P1 finding plus test evidence. Under strict read-only mode (--mode plan / --exclude-tools edit,write / --sandbox read-only), do NOT call file-write tools—print the full structured Markdown review report with an explicit PASS or CHANGES_REQUESTED verdict directly in the terminal (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hm term send.
 ```
 
 ## 3. 标准交接产物格式
@@ -275,5 +275,5 @@ Round N re-review: Read <run_dir>/review-prompt-r<N>.md and <run_dir>/dev-r<N>.m
 ## 遗留项与人工决策建议
 
 - `P2` 建议或未收敛阻断项（如有）
-- 下一步建议：L0 复核 `git diff` 后，由人类确认是否 `git commit` 及执行 `hc-subagent.py cleanup --task <task-id> --clean-dir`
+- 下一步建议：L0 复核 `git diff` 后，由人类确认是否 `git commit` 及执行 `hm cleanup --task <task-id> --clean-dir`
 ```

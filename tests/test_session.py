@@ -57,7 +57,7 @@ class HcSessionTests(unittest.TestCase):
         shell_bin: str = "/bin/sh",
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
-        env["HC_SESSION_CACHE_DIR"] = str(self.cache_dir)
+        env["HM_SESSION_CACHE_DIR"] = str(self.cache_dir)
         for k in (
             "HC_TERMINAL_ID",
             "HC_TERMINAL_SOCKET",
@@ -65,7 +65,9 @@ class HcSessionTests(unittest.TestCase):
             "HC_SESSION",
             "XDG_RUNTIME_DIR",
             "XDG_STATE_HOME",
+            "HM_SESSION_AGENT_PID",
             "HC_SESSION_AGENT_PID",
+            "HC_SESSION_CACHE_DIR",
         ):
             env.pop(k, None)
         env.update(env_overrides)
@@ -82,7 +84,7 @@ class HcSessionTests(unittest.TestCase):
         self, args: list[str], env_overrides: dict[str, str]
     ) -> subprocess.CompletedProcess[str]:
         env = os.environ.copy()
-        env["HC_SESSION_CACHE_DIR"] = str(self.cache_dir)
+        env["HM_SESSION_CACHE_DIR"] = str(self.cache_dir)
         for k in (
             "HC_TERMINAL_SOCKET",
             "HC_SOCKET",
@@ -90,11 +92,12 @@ class HcSessionTests(unittest.TestCase):
             "XDG_RUNTIME_DIR",
             "XDG_STATE_HOME",
             "HC_BIN",
+            "HC_SESSION_CACHE_DIR",
         ):
             env.pop(k, None)
         env.update(env_overrides)
         return subprocess.run(
-            [sys.executable, str(CLI_SCRIPT), *args],
+            [sys.executable, "-m", "hitchmesh", "session", *args],
             text=True,
             capture_output=True,
             env=env,
@@ -104,7 +107,7 @@ class HcSessionTests(unittest.TestCase):
     def test_agy_hook_skips_without_hc_terminal_id(self) -> None:
         res = self.run_agy_hook(
             json.dumps({"conversationId": "conv-1", "cwd": "/tmp/work"}),
-            {"HC_SESSION_AGENT_PID": str(os.getpid())},
+            {"HM_SESSION_AGENT_PID": str(os.getpid())},
         )
         self.assertEqual(res.returncode, 0)
         self.assertEqual(res.stdout, "{}\n")
@@ -116,7 +119,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
             },
         )
         self.assertEqual(res.returncode, 0)
@@ -129,7 +132,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
             },
         )
         self.assertEqual(res.returncode, 0)
@@ -143,7 +146,7 @@ class HcSessionTests(unittest.TestCase):
                 {
                     "HC_TERMINAL_ID": "t-bad",
                     "HC_TERMINAL_SOCKET": self.sock_a,
-                    "HC_SESSION_AGENT_PID": bad_pid,
+                    "HM_SESSION_AGENT_PID": bad_pid,
                 },
             )
             self.assertEqual(res.returncode, 0)
@@ -160,7 +163,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         res_b = self.run_agy_hook(
@@ -168,7 +171,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_b,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         self.assertEqual(res_a.stdout, "{}\n")
@@ -193,7 +196,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         after_stat = path_a.stat()
@@ -206,7 +209,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t1",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         self.assertEqual(json.loads(path_a.read_text("utf-8"))["session_id"], "conv-a2")
@@ -218,7 +221,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t-ws",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         rec = json.loads(expected_record_file(self.cache_dir, self.sock_a, "t-ws").read_text("utf-8"))
@@ -229,7 +232,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t-nocwd",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
             },
         )
         rec2 = json.loads(expected_record_file(self.cache_dir, self.sock_a, "t-nocwd").read_text("utf-8"))
@@ -250,7 +253,7 @@ class HcSessionTests(unittest.TestCase):
                 "PATH": str(bin_no_jq),
                 "HC_TERMINAL_ID": "t-py",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
             },
         )
         self.assertEqual(res.returncode, 0)
@@ -268,7 +271,7 @@ class HcSessionTests(unittest.TestCase):
             {
                 "HC_TERMINAL_ID": "t-dash",
                 "HC_TERMINAL_SOCKET": self.sock_a,
-                "HC_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
             },
             shell_bin=dash,
         )
@@ -284,7 +287,7 @@ class HcSessionTests(unittest.TestCase):
             json.dumps({"conversationId": "conv-default", "cwd": "/repo"}),
             {
                 "HC_TERMINAL_ID": "t-def",
-                "HC_SESSION_AGENT_PID": str(my_pid),
+                "HM_SESSION_AGENT_PID": str(my_pid),
                 "XDG_STATE_HOME": str(xdg_state),
             },
         )
@@ -317,10 +320,10 @@ class HcSessionTests(unittest.TestCase):
 import json, os, subprocess
 child_pid = os.getpid()
 env = os.environ.copy()
-env["HC_SESSION_CACHE_DIR"] = {str(self.cache_dir)!r}
+env["HM_SESSION_CACHE_DIR"] = {str(self.cache_dir)!r}
 env["HC_TERMINAL_ID"] = "t9"
 env["HC_TERMINAL_SOCKET"] = {self.sock_a!r}
-env["HC_SESSION_AGENT_PID"] = str(child_pid)
+env["HM_SESSION_AGENT_PID"] = str(child_pid)
 r = subprocess.run(
     ["/bin/sh", {str(AGY_HOOK)!r}],
     input=json.dumps({{"conversationId": "child-session", "cwd": "/repo"}}),
@@ -551,7 +554,7 @@ assert r.stdout == "{{}}\\n"
 
         updated = json.loads(real_hooks_cfg.read_text("utf-8"))
         self.assertIn("existing-group", updated)
-        hook_cmd = updated["hc-session"]["PreInvocation"][0]["command"]
+        hook_cmd = updated["hitchmesh-session"]["PreInvocation"][0]["command"]
         # Executing the generated command via sh -c must succeed and output {}.
         cmd_res = subprocess.run(
             ["/bin/sh", "-c", hook_cmd],
@@ -570,7 +573,7 @@ assert r.stdout == "{{}}\\n"
         # Uninstall dry-run makes no changes.
         subprocess.run(["/bin/sh", str(UNINSTALL_SH), "--dry-run"], env=env, check=True, capture_output=True)
         self.assertTrue((bin_dir / "hc-session").exists())
-        self.assertIn("hc-session", json.loads(real_hooks_cfg.read_text("utf-8")))
+        self.assertIn("hitchmesh-session", json.loads(real_hooks_cfg.read_text("utf-8")))
 
         # Uninstall twice (idempotent).
         subprocess.run(["/bin/sh", str(UNINSTALL_SH)], env=env, check=True, capture_output=True)
@@ -583,7 +586,7 @@ assert r.stdout == "{{}}\\n"
         self.assertFalse((pi_ext_dir / "hc-session.ts").exists())
         after = json.loads(real_hooks_cfg.read_text("utf-8"))
         self.assertIn("existing-group", after)
-        self.assertNotIn("hc-session", after)
+        self.assertNotIn("hitchmesh-session", after)
 
     def test_install_and_uninstall_fail_safely_on_corrupt_hooks_json(self) -> None:
         bin_dir = self.root / "bad-bin"
@@ -605,6 +608,8 @@ assert r.stdout == "{{}}\\n"
         # Install fails before copying any files (no partial install).
         r_in = subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, capture_output=True, text=True)
         self.assertNotEqual(r_in.returncode, 0)
+        self.assertNotIn("ImportError", r_in.stderr)
+        self.assertNotIn("ImportError", r_in.stdout)
         self.assertFalse((bin_dir / "hc-session").exists())
         self.assertFalse((hooks_dir / "hc-session-agy.sh").exists())
         self.assertFalse((pi_ext_dir / "hc-session.ts").exists())
@@ -615,6 +620,8 @@ assert r.stdout == "{{}}\\n"
         hook_file.write_text("#!/bin/sh\n", encoding="utf-8")
         r_un = subprocess.run(["/bin/sh", str(UNINSTALL_SH)], env=env, capture_output=True, text=True)
         self.assertNotEqual(r_un.returncode, 0)
+        self.assertNotIn("ImportError", r_un.stderr)
+        self.assertNotIn("ImportError", r_un.stdout)
         self.assertTrue(hook_file.exists())
 
     def test_install_preflight_rejects_readonly_symlink_target_dir(self) -> None:
@@ -643,6 +650,8 @@ assert r.stdout == "{{}}\\n"
             )
             res = subprocess.run(["/bin/sh", str(INSTALL_SH)], env=env, capture_output=True, text=True)
             self.assertNotEqual(res.returncode, 0)
+            self.assertNotIn("ImportError", res.stderr)
+            self.assertNotIn("ImportError", res.stdout)
             self.assertIn("[stage:preflight]", res.stdout)
             self.assertNotIn("[stage:execute]", res.stdout)
             self.assertFalse((bin_dir / "hc-session").exists())
@@ -684,7 +693,7 @@ handlers.session_start(
   {{ reason: "startup" }},
   {{ hasUI: false, sessionManager: {{ getSessionId: () => "legacy-headless", getCwd: () => "/tmp" }} }},
 );
-assert.equal(fs.readdirSync(process.env.HC_SESSION_CACHE_DIR).length, 0);
+assert.equal(fs.readdirSync(process.env.HM_SESSION_CACHE_DIR).length, 0);
 
 // TUI mode writes for startup, new, resume, fork.
 for (const [reason, sid] of [["startup", "pi-1"], ["new", "pi-2"], ["resume", "pi-3"], ["fork", "pi-4"]]) {{
@@ -700,7 +709,7 @@ for (const [reason, sid] of [["startup", "pi-1"], ["new", "pi-2"], ["resume", "p
         env.update(
             {
                 "HC_TERMINAL_ID": "t-pi",
-                "HC_SESSION_CACHE_DIR": str(self.cache_dir),
+                "HM_SESSION_CACHE_DIR": str(self.cache_dir),
                 "XDG_STATE_HOME": str(xdg_state),
             }
         )

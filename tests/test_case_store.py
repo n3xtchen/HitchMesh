@@ -155,7 +155,7 @@ class TestHcCaseStore(unittest.TestCase):
             self.assertIn("code/changes.patch", names)
             cm = json.loads(zf.read("case.json").decode("utf-8"))
             self.assertEqual(cm["schema_version"], 2)
-            self.assertIn("hc_subagent", cm)
+            self.assertIn("hitchmesh", cm)
 
         # list
         ls_proc = self.run_cli("--remote", str(self.remote_dir), "list", "--project", "demo-repo", "--json")

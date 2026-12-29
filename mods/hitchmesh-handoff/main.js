@@ -1,4 +1,4 @@
-// hc-subagent responsive task workflow dashboard for herdr-app.
+// HitchMesh responsive task workflow dashboard for herdr-app.
 // Wide (>= 640px): top horizontal segmented flow + resizable bottom detail panel.
 // Narrow (< 640px): detail-first layout with single-line stepper, overflow menu, dynamic bottom bar, and vertical overlay.
 import { View, div, svg } from "gpui-kit";
@@ -35,9 +35,16 @@ import {
   computeNarrowStepperItems,
   buildWideFlowBlocks,
   findOtherAlertNode,
+  PROJECT_RUNS_DIRNAME,
+  RUNS_DIR_NAMES,
+  INDEX_REL,
+  INDEX_DIR_REL,
+  readCompatLabel,
+  isRunsContainerStatus,
+  isRunDirUnderFolder,
+  getIndexRels,
 } from "./parser.js";
 
-const INDEX_REL = ".local/state/hc-subagent/index.json";
 const NARROW_WIDTH_THRESHOLD = 640;
 const AUTO_FOLD_ROUND_THRESHOLD = 3;
 
@@ -98,7 +105,7 @@ function resolveBuiltInFixturesDir() {
       if (idx > 0) return `${filePath.slice(0, idx)}/fixtures`;
     }
   } catch {}
-  return joinPath(home(), ".config/herdr-app/mods/subagent-handoff/fixtures");
+  return joinPath(home(), ".config/herdr-app/mods/hitchmesh-handoff/fixtures");
 }
 
 function baseName(p) {
@@ -174,11 +181,10 @@ function pathEquals(a, b) {
 function runDirDirectlyUnder(runDir, folder) {
   const r = normPath(runDir);
   const f = normPath(folder);
-  if (!r || !f) return false;
-  return r === f || r.startsWith(`${f}/.hc-runs/`) || r.startsWith(`${f}/.hc-run/`);
+  return isRunDirUnderFolder(r, f);
 }
 
-export default class SubagentHandoff extends View {
+export default class HitchMeshHandoff extends View {
   init(initProps, cx) {
     this.handle = cx.focus_handle();
     this.flowScroll = ScrollHandle.new();
@@ -257,7 +263,7 @@ export default class SubagentHandoff extends View {
     });
     this.sendInput.on("submit", (_e, cx) => this.submitSend(cx));
 
-    this.pathInput = InputState.new({ placeholder: "输入 .hc-runs/<task-id>、.hc-runs 或仓库路径，回车加载…" });
+    this.pathInput = InputState.new({ placeholder: `输入 ${PROJECT_RUNS_DIRNAME}/<task-id>、${PROJECT_RUNS_DIRNAME} 或仓库路径，回车加载…` });
     this.pathInput.on("change", (_e, cx) => {
       this.customPathText = this.pathInput.value();
       cx.notify();
@@ -305,7 +311,7 @@ export default class SubagentHandoff extends View {
   }
 
   indexDir() {
-    return joinPath(home(), ".local/state/hc-subagent");
+    return joinPath(home(), INDEX_DIR_REL);
   }
 
   indexPath() {
@@ -449,7 +455,7 @@ export default class SubagentHandoff extends View {
         if (normalized.isLive) cur.isLive = true;
         if (
           normalized.status &&
-          (!cur.status || cur.status === ".hc-runs" || cur.status === ".hc-run")
+          (!cur.status || isRunsContainerStatus(cur.status))
         ) {
           cur.status = normalized.status;
         }
@@ -488,15 +494,19 @@ export default class SubagentHandoff extends View {
 
     // 1. Auto-scan active space folders (exact directories only; never walk up to parent Git repos)
     for (const folder of spaceFolders) {
-      for (const dirName of [".hc-runs", ".hc-run"]) {
+      for (const dirName of RUNS_DIR_NAMES) {
         const scanned = await this.scanRunsContainer(joinPath(folder, dirName), dirName, folder);
         for (const item of scanned) addRun(item);
       }
     }
 
-    // 2. Global index (~/.local/state/hc-subagent/index.json), filtered to current space unless runScope === "all"
+    // 2. Global index (~/.local/state/hitchmesh/index.json, with legacy read fallback), filtered to current space unless runScope === "all"
     const includeAllSpaces = this.runScope === "all";
-    const raw = await readTextFile(this.indexPath());
+    let raw = null;
+    for (const rel of getIndexRels()) {
+      raw = await readTextFile(joinPath(home(), rel));
+      if (raw) break;
+    }
     if (raw) {
       try {
         const parsed = JSON.parse(raw);
@@ -525,11 +535,11 @@ export default class SubagentHandoff extends View {
       this.indexError = null;
     }
 
-    // 3. Live terminals with hc.task label belonging to current space (or all spaces when runScope === "all")
+    // 3. Live terminals with hm.task (legacy fallback via parser.js) belonging to current space (or all spaces when runScope === "all")
     const liveTerms = terminals() || [];
     const liveTaskMap = new Map();
     for (const t of liveTerms) {
-      const tid = t?.state === "live" ? t?.labels?.["hc.task"] : null;
+      const tid = t?.state === "live" ? readCompatLabel(t?.labels, "hm.task") : null;
       if (!tid) continue;
       const inSpace =
         includeAllSpaces ||
@@ -551,7 +561,7 @@ export default class SubagentHandoff extends View {
         let entry = null;
         const probeDirs = [t.cwd, ...spaceFolders].filter(Boolean);
         for (const baseDir of probeDirs) {
-          for (const dirName of [".hc-runs", ".hc-run"]) {
+          for (const dirName of RUNS_DIR_NAMES) {
             entry = await this.probeRunEntry(joinPath(joinPath(baseDir, dirName), tid), "live", tid);
             if (entry) break;
           }
@@ -565,7 +575,7 @@ export default class SubagentHandoff extends View {
             task_id: tid,
             repo: t.cwd || spaceFolders[0] || "",
             run_dir: "",
-            root_terminal: t.labels?.["hc.parent"] || null,
+            root_terminal: readCompatLabel(t.labels, "hm.parent") || null,
             status: "live",
             source: "live",
             isLive: true,
@@ -585,8 +595,10 @@ export default class SubagentHandoff extends View {
       } else {
         const asContainer = await this.scanRunsContainer(customPath, "custom");
         for (const item of asContainer) addRun(item);
-        const nested = await this.scanRunsContainer(joinPath(customPath, ".hc-runs"), "custom", customPath);
-        for (const item of nested) addRun(item);
+        for (const dirName of RUNS_DIR_NAMES) {
+          const nested = await this.scanRunsContainer(joinPath(customPath, dirName), "custom", customPath);
+          for (const item of nested) addRun(item);
+        }
       }
     }
 
@@ -629,13 +641,19 @@ export default class SubagentHandoff extends View {
     cx.spawn(async (cx) => {
       const direct = await this.probeRunEntry(target, "custom");
       const container = direct ? [] : await this.scanRunsContainer(target, "custom");
-      const nested =
-        direct || container.length
-          ? []
-          : await this.scanRunsContainer(joinPath(target, ".hc-runs"), "custom", target);
+      let nested = [];
+      if (!direct && !container.length) {
+        for (const dirName of RUNS_DIR_NAMES) {
+          const foundNested = await this.scanRunsContainer(joinPath(target, dirName), "custom", target);
+          if (foundNested.length) {
+            nested = foundNested;
+            break;
+          }
+        }
+      }
       const found = direct ? [direct] : container.length ? container : nested;
       if (!found.length) {
-        this.pickerNotice = `未在 ${target} 找到可识别的 hc run（需包含 meta.json 或 .md 产物）`;
+        this.pickerNotice = `未在 ${target} 找到可识别的 hm run（需包含 meta.json 或 .md 产物）`;
         cx.notify();
         return;
       }
@@ -2417,8 +2435,8 @@ export default class SubagentHandoff extends View {
                 this.demoMode
                   ? `内置示例（${this.runs.length} 个）`
                   : isAllScope
-                  ? `全部仓库的 hc run（${this.runs.length} 个）`
-                  : `${spaceLabel} 的 hc run（${this.runs.length} 个）`
+                  ? `全部仓库的 hm run（${this.runs.length} 个）`
+                  : `${spaceLabel} 的 hm run（${this.runs.length} 个）`
               )
           )
           .when(!this.demoMode, (el) =>
@@ -2546,7 +2564,7 @@ export default class SubagentHandoff extends View {
                   div()
                     .text_size(11.5)
                     .text_color(t.dim)
-                    .child("未自动发现任何 hc run，可在下方输入目录路径手动加载"),
+                    .child("未自动发现任何 hm run，可在下方输入目录路径手动加载"),
                 ]
           )
       )
@@ -2882,14 +2900,14 @@ export default class SubagentHandoff extends View {
           .text_size(12.5)
           .font_semibold()
           .text_color(t.foreground)
-          .child(this.error || `当前 Space（${sp?.name || "未命名"}）暂无 hc run`)
+          .child(this.error || `当前 Space（${sp?.name || "未命名"}）暂无 hm run`)
       )
       .when(Boolean(sp?.folder), (el) =>
         el.child(
           div()
             .text_size(11)
             .text_color(t.dim)
-            .child(`已检查 ${joinPath(sp.folder, ".hc-runs")} 及本 Space 活终端`)
+            .child(`已检查 ${joinPath(sp.folder, PROJECT_RUNS_DIRNAME)} 及本 Space 活终端`)
         )
       )
       .child(
@@ -3702,7 +3720,7 @@ export default class SubagentHandoff extends View {
         : null;
 
     return v_flex()
-      .id("subagent-handoff-root")
+      .id("hitchmesh-handoff-root")
       .track_focus(this.handle)
       .on_key_down((event, cx) => this.handleKeyDown(event, cx))
       .on_size_change((size, cx) => {
@@ -3805,7 +3823,7 @@ export default class SubagentHandoff extends View {
       )
       .when(Boolean(this.model) && !narrow && !this.compactGraphCollapsed, (el) =>
         el.child(
-          v_resizable("subagent-handoff-hflow-wide")
+          v_resizable("hitchmesh-handoff-hflow-wide")
             .flex_1()
             .w_full()
             .min_h(0)

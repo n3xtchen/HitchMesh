@@ -1,5 +1,5 @@
 #!/bin/sh
-# hc-session hook for agy (Antigravity CLI)
+# hitchmesh-session hook for agy (Antigravity CLI)
 # Registered under ~/.gemini/config/hooks.json for SessionStart and PreInvocation.
 # Contract: always output exactly "{}" on stdout and exit 0.
 
@@ -13,7 +13,7 @@ if [ -z "${HC_TERMINAL_ID:-}" ]; then
     finish
 fi
 
-CACHE_DIR="${HC_SESSION_CACHE_DIR:-${HOME}/.cache/hc-session}"
+CACHE_DIR="${HM_SESSION_CACHE_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/hitchmesh/sessions}"
 LOG_FILE="${CACHE_DIR}/error.log"
 
 log_err() {
@@ -22,8 +22,8 @@ log_err() {
     printf '%s [agy-hook] %s\n' "$ts" "$1" >> "$LOG_FILE" 2>/dev/null || :
 }
 
-# Resolve agent PID. hooks.json passes HC_SESSION_AGENT_PID="$PPID" from sh -c.
-AGENT_PID="${HC_SESSION_AGENT_PID:-$PPID}"
+# Resolve agent PID. hooks.json passes HM_SESSION_AGENT_PID="$PPID" from sh -c.
+AGENT_PID="${HM_SESSION_AGENT_PID:-$PPID}"
 case "$AGENT_PID" in
     ''|0*|*[!0-9]*)
         log_err "invalid agent pid: $AGENT_PID"

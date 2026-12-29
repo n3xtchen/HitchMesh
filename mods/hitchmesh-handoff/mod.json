@@ -3,36 +3,36 @@
   "focusable": true,
   "palette": [
     {
-      "title": "Subagent Handoffs (Tab)",
+      "title": "HitchMesh Handoffs (Tab)",
       "command": "tab.new",
-      "args": { "name": "Handoffs", "mod": "subagent-handoff" },
-      "words": "hc subagent handoff review dev coord"
+      "args": { "name": "Handoffs", "mod": "hitchmesh-handoff" },
+      "words": "hm hitchmesh handoff review dev coord"
     },
     {
-      "title": "Subagent Handoffs (Split Right)",
+      "title": "HitchMesh Handoffs (Split Right)",
       "command": "pane.split",
-      "args": { "direction": "right", "mod": "subagent-handoff" },
-      "words": "hc subagent handoff split"
+      "args": { "direction": "right", "mod": "hitchmesh-handoff" },
+      "words": "hm hitchmesh handoff split"
     },
     {
-      "title": "Subagent Handoffs (Demo)",
+      "title": "HitchMesh Handoffs (Demo)",
       "command": "tab.new",
       "args": {
         "name": "Handoffs Demo",
-        "mod": "subagent-handoff",
+        "mod": "hitchmesh-handoff",
         "props": { "demo": true }
       },
-      "words": "hc subagent handoff demo fixture sample"
+      "words": "hm hitchmesh handoff demo fixture sample"
     },
     {
-      "title": "Subagent Handoffs (Demo · Split Right)",
+      "title": "HitchMesh Handoffs (Demo · Split Right)",
       "command": "pane.split",
       "args": {
         "direction": "right",
-        "mod": "subagent-handoff",
+        "mod": "hitchmesh-handoff",
         "props": { "demo": true }
       },
-      "words": "hc subagent handoff demo split narrow"
+      "words": "hm hitchmesh handoff demo split narrow"
     }
   ]
 }

@@ -37,6 +37,8 @@ check:
 	else \
 		echo "[SKIP] $(HERDR_APP) not found in PATH; skipped runtime check"; \
 	fi
+	@echo "=== Checking legacy contract name whitelist ==="
+	@$(PYTHON) -c 'import pathlib, re, sys; pat = re.compile(r"hc-subagent|hc\.task|hc\.role|hc\.parent|hc\.worker|hc\.round|(?<![A-Za-z0-9_-])\.?hc-runs\b|\.hc-run\b|subagent-handoff|hc-session|hc-run-bundle|hc-case-store|hc_subagent|hc_run_bundle|hc_case_store|hc-cases|HC_SUBAGENT|HC_CASE_STORE|HC_CASES_|HC_SESSION_|HC_CALLER_CLI|HC_DEFAULT_CLI"); allow = {pathlib.Path("hitchmesh/compat.py"), pathlib.Path("mods/hitchmesh-handoff/parser.js")}; exts = {".py", ".sh", ".ts", ".js", ".mjs", ".json", ".md", ""}; roots = (pathlib.Path("hitchmesh"), pathlib.Path("mods/hitchmesh-handoff"), pathlib.Path("skills/hitchmesh"), pathlib.Path("bin/hm")); files = [p for r in roots for p in ([r] if r.is_file() else sorted(r.rglob("*"))) if p.is_file() and (p.suffix in exts) and "__pycache__" not in p.parts and "fixtures" not in p.parts and "ops" not in p.parts and p not in allow and p.name not in ("parser.test.mjs", "README.md")]; hits = [f"{p}:{i}: {line.strip()}" for p in files for i, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), 1) if pat.search(line)]; (print("Legacy contract names found outside whitelist:\n" + "\n".join(hits), file=sys.stderr), sys.exit(1)) if hits else print("Legacy contract whitelist scan passed (0 non-whitelisted hits).")'
 
 test:
 	@echo "=== Running Python tests ==="

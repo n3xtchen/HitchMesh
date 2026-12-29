@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""hc-run-bundle: Bind hc terminal sessions persistently and pack case bundles.
+"""hm bundle: Bind hc terminal sessions persistently and pack case bundles.
 
 Bridges:
-  - tools/hc-session/hc_session.py (live terminal_id -> agent/session_id lookup)
-  - tools/agy-session-extract/agy_extract.py (Antigravity session extraction)
-  - tools/pi-session-extract/pi_extract.py (pi session extraction)
-  - hc-subagent runtime directories (<repo>/.hc-runs/<task-id>/ or /tmp/hc-runs/<task-id>/)
+  - hitchmesh.session (live terminal_id -> agent/session_id lookup)
+  - hitchmesh.adapters.agy.extract (Antigravity session extraction)
+  - hitchmesh.adapters.pi.extract (pi session extraction)
+  - hitchmesh runtime directories (<repo>/.hm-runs/<task-id>/ or /tmp/hm-runs/<task-id>/)
 
 Zero third-party dependencies (Python 3 standard library only).
 """
@@ -27,7 +27,7 @@ import tempfile
 from typing import Any, Callable
 import zipfile
 
-from . import herdr, paths, session
+from . import compat, herdr, paths, session
 from .adapters import get_adapter
 
 REPO_ROOT = paths.REPO_ROOT
@@ -56,8 +56,8 @@ def call_in_process(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[in
         return 1, out_buf.getvalue(), err_buf.getvalue()
     return rc, out_buf.getvalue(), err_buf.getvalue()
 
-PROJECT_RUNS_DIRNAME = ".hc-runs"
-TMP_RUNS_ROOT = Path("/tmp") / "hc-runs"
+PROJECT_RUNS_DIRNAME = compat.PROJECT_RUNS_DIRNAME
+TMP_RUNS_ROOT = paths.default_tmp_runs_root()
 SESSIONS_FILENAME = "sessions.json"
 META_FILENAME = "meta.json"
 CASE_SCHEMA_VERSION = 2
@@ -151,25 +151,31 @@ def resolve_task_dir(
     explicit_run_dir: str | None = None,
 ) -> Path:
     validate_task_id(task_id)
-    override = explicit_run_dir or os.environ.get("HC_SUBAGENT_RUN_DIR")
+    override = explicit_run_dir or compat.get_env("HM_RUN_DIR")
     if override:
         return Path(override).expanduser().resolve()
 
-    root_override = os.environ.get("HC_SUBAGENT_RUNS_ROOT")
+    root_override = compat.get_env("HM_RUNS_ROOT")
     if root_override:
         return Path(root_override).expanduser().resolve() / task_id
 
     wd = Path(workdir or ".").expanduser().resolve()
     repo_root = detect_git_main_root(wd)
+    tmp_root = paths.get_tmp_runs_root()
     if repo_root is not None:
-        cand = repo_root / PROJECT_RUNS_DIRNAME / task_id
-        if cand.is_dir():
-            return cand
-        tmp_cand = TMP_RUNS_ROOT / task_id
-        if tmp_cand.is_dir():
-            return tmp_cand
-        return cand
-    return TMP_RUNS_ROOT / task_id
+        existing_proj = compat.find_existing_project_task_dir(repo_root, task_id)
+        if existing_proj is not None:
+            return existing_proj
+        for cand_root in compat.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
+            cand_tmp = cand_root / task_id
+            if cand_tmp.is_dir():
+                return cand_tmp
+        return repo_root / PROJECT_RUNS_DIRNAME / task_id
+    for cand_root in compat.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
+        cand_tmp = cand_root / task_id
+        if cand_tmp.is_dir():
+            return cand_tmp
+    return tmp_root / task_id
 
 
 def load_json_file(path: Path) -> Any:
@@ -264,37 +270,23 @@ def query_hc_session(
     wait_s: float = 0.0,
     socket_path: str | None = None,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Query active agent session in-process via `hitchmesh.session` (or legacy HC_SESSION_BIN)."""
+    """Query active agent session in-process via `hitchmesh.session`."""
     argv = ["get", terminal_id, "--wait", str(wait_s)]
     if socket_path:
         argv.extend(["--socket", socket_path])
 
-    bin_path = os.environ.get("HC_SESSION_BIN")
-    if bin_path:
-        try:
-            proc = subprocess.run(
-                [bin_path, *argv],
-                capture_output=True,
-                text=True,
-                timeout=max(10.0, wait_s + 10.0),
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError) as exc:
-            return None, str(exc)
-        returncode, stdout, stderr = proc.returncode, proc.stdout, proc.stderr
-    else:
-        returncode, stdout, stderr = call_in_process(session.main, argv)
+    returncode, stdout, stderr = call_in_process(session.main, argv)
 
     if returncode != 0:
         err = (stderr or stdout).strip()
-        return None, err or f"hc-session exited with {returncode}"
+        return None, err or f"hm session exited with {returncode}"
 
     try:
         data = json.loads(stdout)
     except json.JSONDecodeError as exc:
-        return None, f"invalid hc-session JSON: {exc}"
+        return None, f"invalid hm session JSON: {exc}"
     if not isinstance(data, dict):
-        return None, "invalid hc-session output: expected JSON object"
+        return None, "invalid hm session output: expected JSON object"
     return data, ""
 
 
@@ -386,7 +378,7 @@ def discover_task_terminals(
                 labels = info.get("labels")
             if not isinstance(labels, dict):
                 continue
-            if str(labels.get("hc.task") or "") != task_id:
+            if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
                 continue
             seen.add(addr)
             discovered.append(info)
@@ -401,7 +393,9 @@ def discover_task_terminals(
                     parent_candidates.append(pid)
         for info in discovered:
             labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
-            pid = _valid_parent_id(labels.get("hc.parent") or info.get("parent"))
+            pid = _valid_parent_id(
+                compat.get_label(labels, compat.LABEL_PARENT) or info.get("parent")
+            )
             if pid:
                 parent_candidates.append(pid)
         for pid in parent_candidates:
@@ -437,9 +431,9 @@ def build_binding_entry(
     return {
         "terminal_id": tid,
         "name": str(info.get("name") or ""),
-        "task_id": task_id or str(labels.get("hc.task") or ""),
-        "role": str(labels.get("hc.role") or default_role),
-        "parent": str(labels.get("hc.parent") or ""),
+        "task_id": task_id or compat.get_label_str(labels, compat.LABEL_TASK),
+        "role": compat.get_label_str(labels, compat.LABEL_ROLE, default_role),
+        "parent": compat.get_label_str(labels, compat.LABEL_PARENT),
         "agent": str(rec.get("agent") or ""),
         "session_id": str(rec.get("session_id") or ""),
         "pid": rec.get("pid"),
@@ -531,7 +525,7 @@ def _export_via_adapter(
     sid = str(binding.get("session_id") or "")
     sub_preset = "review" if preset == "showcase" else preset
 
-    with tempfile.TemporaryDirectory(prefix="hc-bundle-extract-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hm-bundle-extract-") as tmp:
         tmp_out = Path(tmp) / "bundle"
         argv: list[str] = []
         if dir_value:
@@ -783,7 +777,7 @@ def cmd_bind(args: argparse.Namespace) -> int:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
     else:
         prefix = "DRY RUN: " if args.dry_run else ""
-        suffix = " (read-only hc/hc-session probe, no files written)" if args.dry_run else ""
+        suffix = " (read-only hc/hm session probe, no files written)" if args.dry_run else ""
         print(
             f"{prefix}bind task={summary['task_id'] or '(none)'} "
             f"matched={summary['matched_terminals']} "
@@ -827,8 +821,8 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
-def collect_hc_subagent_version(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
-    """Capture git version metadata for the hc-subagent skill repository."""
+def collect_hitchmesh_version(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
+    """Capture git version metadata for the HitchMesh repository."""
     info: dict[str, Any] = {
         "repo_root": str(repo_root),
         "commit": None,
@@ -937,8 +931,8 @@ def cmd_pack(args: argparse.Namespace) -> int:
         sessions = load_sessions_store(sessions_path) if (sessions_path and sessions_path.is_file()) else []
 
     case_name = sanitize_segment(
-        args.case_name or args.task or (args.terminal[0] if args.terminal else "hc-case"),
-        "hc-case",
+        args.case_name or args.task or (args.terminal[0] if args.terminal else "hm-case"),
+        "hm-case",
     )
     out_path = Path(args.out).expanduser().resolve() if args.out else Path.cwd() / f"{case_name}.zip"
     is_zip = out_path.suffix.lower() == ".zip"
@@ -969,7 +963,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
         if args.json:
             print(json.dumps(plan, ensure_ascii=False, indent=2))
         else:
-            probe_note = "read-only hc/hc-session probe" if not args.no_live_bind else "no live probe (--no-live-bind)"
+            probe_note = "read-only hc/hm session probe" if not args.no_live_bind else "no live probe (--no-live-bind)"
             print(f"DRY RUN: {case_name} -> {out_path} (preset={preset}, sessions={len(sessions)}, {probe_note}, no files written)")
             for item in plan["sessions"]:
                 print(
@@ -978,7 +972,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
                 )
         return 0
 
-    with tempfile.TemporaryDirectory(prefix="hc-run-bundle-") as stage_tmp:
+    with tempfile.TemporaryDirectory(prefix="hm-bundle-") as stage_tmp:
         stage_root = Path(stage_tmp) / case_name
         stage_root.mkdir(parents=True, exist_ok=True)
 
@@ -1015,7 +1009,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
             else:
                 export_info = {
                     "status": "unsupported_agent",
-                    "detail": f"agent '{agent}' is not yet supported by hc-run-bundle",
+                    "detail": f"agent '{agent}' is not yet supported by hm bundle",
                 }
 
             session_reports.append(
@@ -1046,10 +1040,10 @@ def cmd_pack(args: argparse.Namespace) -> int:
                     diff_cwd = Path(wd)
             code_info = collect_git_snapshot(diff_cwd, stage_root / "code", redact_home=redact_home)
 
-        hc_subagent_meta = collect_hc_subagent_version(REPO_ROOT)
-        if redact_home and hc_subagent_meta.get("repo_root"):
-            hc_subagent_meta["repo_root"] = redact_home_text(
-                str(hc_subagent_meta["repo_root"]), True
+        hitchmesh_meta = collect_hitchmesh_version(REPO_ROOT)
+        if redact_home and hitchmesh_meta.get("repo_root"):
+            hitchmesh_meta["repo_root"] = redact_home_text(
+                str(hitchmesh_meta["repo_root"]), True
             )
         run_summary = build_run_summary(meta_obj, artifacts_copied, session_reports)
 
@@ -1060,7 +1054,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
             "created_at": utc_now_iso(),
             "preset": preset,
             "redacted": redact_home,
-            "hc_subagent": hc_subagent_meta,
+            compat.CASE_VERSION_KEY: hitchmesh_meta,
             "run_summary": run_summary,
             "artifacts": artifacts_copied,
             "sessions": session_reports,
@@ -1100,65 +1094,65 @@ def cmd_pack(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hc-run-bundle",
+        prog="hm bundle",
         description="Persist hc terminal->session bindings and pack multi-agent case bundles.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     # bind
     p_bind = sub.add_parser("bind", help="Bind live hc terminals to session IDs in sessions.json")
-    p_bind.add_argument("--task", help="hc.task ID")
+    p_bind.add_argument("--task", help="hm.task ID")
     p_bind.add_argument("--terminal", action="append", help="Explicit terminal ID (repeatable)")
-    p_bind.add_argument("--cwd", default=".", help="Working directory used to locate .hc-runs/<task>")
+    p_bind.add_argument("--cwd", default=".", help="Working directory used to locate .hm-runs/<task>")
     p_bind.add_argument("--run-dir", help="Explicit runtime directory override")
     p_bind.add_argument("--wait", type=float, default=0.0, help="Seconds to wait per terminal")
     p_bind.add_argument("--socket", help="Override hc socket path")
     p_bind.add_argument(
         "--no-parent",
         action="store_true",
-        help="Do not automatically include parent terminal from meta.json or hc.parent",
+        help="Do not automatically include parent terminal from meta.json or hm.parent",
     )
     p_bind.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview bind plan without writing sessions.json (still runs read-only hc/hc-session probes)",
+        help="Preview bind plan without writing sessions.json (still runs read-only hc/hm session probes)",
     )
     p_bind.add_argument("--json", action="store_true", help="Output JSON")
     p_bind.set_defaults(func=cmd_bind)
 
     # inspect
     p_insp = sub.add_parser("inspect", help="Inspect bound sessions and artifacts for a task")
-    p_insp.add_argument("--task", required=True, help="hc.task ID")
-    p_insp.add_argument("--cwd", default=".", help="Working directory used to locate .hc-runs/<task>")
+    p_insp.add_argument("--task", required=True, help="hm.task ID")
+    p_insp.add_argument("--cwd", default=".", help="Working directory used to locate .hm-runs/<task>")
     p_insp.add_argument("--run-dir", help="Explicit runtime directory override")
     p_insp.add_argument("--json", action="store_true", help="Output JSON")
     p_insp.set_defaults(func=cmd_inspect)
 
     # pack
-    p_pack = sub.add_parser("pack", help="Pack an hc run case bundle (dir or .zip)")
-    p_pack.add_argument("--task", help="hc.task ID")
+    p_pack = sub.add_parser("pack", help="Pack a HitchMesh run case bundle (dir or .zip)")
+    p_pack.add_argument("--task", help="hm.task ID")
     p_pack.add_argument("--terminal", action="append", help="Explicit terminal ID (repeatable)")
     p_pack.add_argument("--case-name", help="Override case name inside bundle/manifest")
-    p_pack.add_argument("--cwd", default=".", help="Working directory used to locate .hc-runs/<task>")
+    p_pack.add_argument("--cwd", default=".", help="Working directory used to locate .hm-runs/<task>")
     p_pack.add_argument("--run-dir", help="Explicit runtime directory override")
     p_pack.add_argument("--out", help="Output directory or .zip path (default: ./<case>.zip)")
     p_pack.add_argument("--preset", choices=PRESETS, default="full", help="Bundle preset")
     p_pack.add_argument("--redact-home", action="store_true", help="Replace home dir prefix with ~")
     p_pack.add_argument("--with-diff", action="store_true", help="Include git status & diff HEAD")
-    p_pack.add_argument("--no-live-bind", action="store_true", help="Skip live hc-session lookup")
+    p_pack.add_argument("--no-live-bind", action="store_true", help="Skip live hm session lookup")
     p_pack.add_argument(
         "--no-parent",
         action="store_true",
-        help="Do not automatically include parent terminal from meta.json or hc.parent",
+        help="Do not automatically include parent terminal from meta.json or hm.parent",
     )
     p_pack.add_argument("--wait", type=float, default=0.0, help="Seconds to wait per live terminal")
     p_pack.add_argument("--socket", help="Override hc socket path")
-    p_pack.add_argument("--gemini-dir", help="Override ~/.gemini root for agy_extract")
+    p_pack.add_argument("--gemini-dir", help="Override ~/.gemini root for agy extract")
     p_pack.add_argument("--pi-dir", help="Override ~/.pi/agent root for pi sessions")
     p_pack.add_argument(
         "--dry-run",
         action="store_true",
-        help="Preview bundle plan without writing output (still runs read-only hc/hc-session probes unless --no-live-bind is set)",
+        help="Preview bundle plan without writing output (still runs read-only hc/hm session probes unless --no-live-bind is set)",
     )
     p_pack.add_argument("--json", action="store_true", help="Output JSON")
     p_pack.set_defaults(func=cmd_pack)
@@ -1172,7 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except BundleError as exc:
-        eprint(f"hc-run-bundle: {exc.message}")
+        eprint(f"hm bundle: {exc.message}")
         return exc.exit_code
 
 

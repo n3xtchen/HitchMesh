@@ -14,7 +14,54 @@ import {
   computeNarrowStepperItems,
   buildWideFlowBlocks,
   findOtherAlertNode,
+  readCompatLabel,
+  isRunDirUnderFolder,
+  PROJECT_RUNS_DIRNAME,
+  RUNS_DIR_NAMES,
 } from "./parser.js";
+
+test("compat helpers prefer hm.* labels and .hm-runs while falling back to hc.* and .hc-runs", () => {
+  assert.equal(PROJECT_RUNS_DIRNAME, ".hm-runs");
+  assert.deepEqual(RUNS_DIR_NAMES, [".hm-runs", ".hc-runs", ".hc-run"]);
+  assert.equal(readCompatLabel({ "hm.task": "new-t", "hc.task": "old-t" }, "hm.task"), "new-t");
+  assert.equal(readCompatLabel({ "hc.task": "old-t" }, "hm.task"), "old-t");
+  assert.equal(readCompatLabel({ "hc.role": "review" }, "hm.role"), "review");
+  assert.equal(isRunDirUnderFolder("/repo/.hm-runs/t1", "/repo"), true);
+  assert.equal(isRunDirUnderFolder("/repo/.hc-runs/t1", "/repo"), true);
+  assert.equal(isRunDirUnderFolder("/repo/.hc-run/t1", "/repo"), true);
+  assert.equal(isRunDirUnderFolder("/other/.hm-runs/t1", "/repo"), false);
+});
+
+test("buildTaskModel supports new hm.* labels alongside legacy hc.* labels", () => {
+  const model = buildTaskModel({
+    taskId: "new-task",
+    runDir: "/repo/.hm-runs/new-task",
+    fileNames: ["task.md", "dev-prompt-r1.md", "dev-r1.md"],
+    contents: {
+      "task.md": "# New",
+      "dev-prompt-r1.md": "build",
+      "dev-r1.md": "done",
+    },
+    liveTerminals: [
+      {
+        state: "live",
+        address: "t-hm-dev",
+        status: "working",
+        labels: { "hm.task": "new-task", "hm.role": "dev" },
+      },
+      {
+        state: "live",
+        address: "t-hm-worker",
+        status: "idle",
+        labels: { "hm.task": "new-task", "hm.role": "worker", "hm.worker": "b" },
+      },
+    ],
+  });
+  const devNode = model.flow.nodes.find((n) => n.task_id === "dev-r1");
+  assert.equal(devNode?.terminalId, "t-hm-dev");
+  const workerActor = model.actors.find((a) => a.id === "worker-b");
+  assert.equal(workerActor?.terminalId, "t-hm-worker");
+});
 
 test("parseReviewSummary extracts verdict and P0/P1/P2 counts across formats", () => {
   const failMd = [

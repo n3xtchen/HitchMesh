@@ -28,7 +28,7 @@ class AgyAdapter:
             InstallAsset(
                 source=ADAPTER_DIR / "hook.sh",
                 target_kind="agy-hook",
-                target_name="hc-session-agy.sh",
+                target_name="hm-session-agy.sh",
             )
         ]
 

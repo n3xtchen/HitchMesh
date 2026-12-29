@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""hc-case-store: Cross-repo registry, local spool queue, Drive (rclone) sync, and issue ledger CLI.
+"""hm case: Cross-repo registry, local spool queue, Drive (rclone) sync, and issue ledger CLI.
 
 Bridges:
-  - tools/hc-run-bundle/hc_run_bundle.py (pack full+diff bundles with hc_subagent version metadata)
+  - hitchmesh.bundle (pack full+diff bundles with hitchmesh version metadata)
   - rclone (Google Drive or any remote, plus local-directory backend for offline tests)
   - Local Markdown issue ledger (ledger.md + issues/ISS-NNN-*.md + reports/)
 
@@ -27,12 +27,12 @@ import time
 from typing import Any
 import zipfile
 
-from . import bundle, herdr, paths
+from . import bundle, compat, config, herdr, paths
 
 REPO_ROOT = paths.REPO_ROOT
 
-DEFAULT_CONFIG_PATH = Path("~/.config/hc-case-store/config.json")
-DEFAULT_STATE_DIR = Path("~/.local/share/hc-cases")
+DEFAULT_CONFIG_PATH = paths.default_config_path()
+DEFAULT_STATE_DIR = paths.default_cases_state_dir()
 REGISTRY_FILENAME = "registry.jsonl"
 SPOOL_DIRNAME = "spool"
 CACHE_DIRNAME = "cache"
@@ -57,17 +57,7 @@ VALID_ISSUE_STATUSES = (
     "wontfix",
 )
 
-DEFAULT_CONFIG: dict[str, Any] = {
-    "rclone_bin": "rclone",
-    "rclone_remote": "",
-    "ledger_dir": "",
-    "state_dir": str(DEFAULT_STATE_DIR),
-    "default_preset": "full",
-    "with_diff": True,
-    "mirror_ledger": True,
-    "sweep_idle_minutes": 30,
-    "spool_keep_days": 14,
-}
+DEFAULT_CONFIG: dict[str, Any] = config.default_case_store_config()
 
 
 class StoreError(Exception):
@@ -135,52 +125,14 @@ def atomic_write_json(path: Path, payload: Any) -> None:
 
 
 def get_tmp_runs_root() -> Path:
-    override = os.environ.get("HC_SUBAGENT_TMP_ROOT")
-    if override and override.strip():
-        return Path(override.strip()).expanduser().resolve()
-    return Path(tempfile.gettempdir()) / "hc-runs"
+    return paths.get_tmp_runs_root()
 
 
 def load_config(explicit_path: str | None = None) -> dict[str, Any]:
-    cfg = dict(DEFAULT_CONFIG)
-    env_cfg = os.environ.get("HC_CASE_STORE_CONFIG")
-    cfg_path: Path | None = None
-    must_exist = False
-    if explicit_path:
-        cfg_path = Path(explicit_path).expanduser()
-        must_exist = True
-    elif env_cfg and env_cfg.strip():
-        cfg_path = Path(env_cfg.strip()).expanduser()
-        must_exist = True
-    else:
-        default_path = DEFAULT_CONFIG_PATH.expanduser()
-        if default_path.is_file():
-            cfg_path = default_path
-
-    if cfg_path is not None:
-        if not cfg_path.is_file():
-            if must_exist:
-                raise StoreError(f"Config file not found: {cfg_path}", exit_code=2)
-        else:
-            raw = load_json_file(cfg_path)
-            if not isinstance(raw, dict):
-                raise StoreError(f"Invalid JSON object in config: {cfg_path}", exit_code=2)
-            cfg.update(raw)
-
-    # Environment overrides
-    if os.environ.get("HC_CASES_RCLONE_BIN"):
-        cfg["rclone_bin"] = os.environ["HC_CASES_RCLONE_BIN"].strip()
-    if os.environ.get("HC_CASES_RCLONE_REMOTE") is not None and os.environ.get("HC_CASES_RCLONE_REMOTE", "").strip():
-        cfg["rclone_remote"] = os.environ["HC_CASES_RCLONE_REMOTE"].strip()
-    if os.environ.get("HC_CASES_LEDGER_DIR"):
-        cfg["ledger_dir"] = os.environ["HC_CASES_LEDGER_DIR"].strip()
-    if os.environ.get("HC_CASES_STATE_DIR"):
-        cfg["state_dir"] = os.environ["HC_CASES_STATE_DIR"].strip()
-    env_mirror = parse_env_bool("HC_CASES_MIRROR_LEDGER")
-    if env_mirror is not None:
-        cfg["mirror_ledger"] = env_mirror
-
-    return cfg
+    try:
+        return config.load_case_store_config(explicit_path)
+    except config.ConfigError as exc:
+        raise StoreError(exc.message, exit_code=exc.exit_code) from exc
 
 
 def get_state_dir(cfg: dict[str, Any], override: str | None = None) -> Path:
@@ -433,7 +385,7 @@ def remote_write_json(cfg: dict[str, Any], remote: str, rel_path: str, payload: 
         atomic_write_json(target, payload)
         return
 
-    with tempfile.TemporaryDirectory(prefix="hc-case-json-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="hm-case-json-") as tmp:
         tmp_file = Path(tmp) / Path(rel_path).name
         atomic_write_json(tmp_file, payload)
         run_rclone(cfg, ["copyto", str(tmp_file), remote_join(remote, rel_path)], check=True)
@@ -514,7 +466,7 @@ def build_summary_markdown(
     run_dir: Path | None,
     bundle_zip: Path,
 ) -> str:
-    hc_ver = case_manifest.get("hc_subagent") if isinstance(case_manifest.get("hc_subagent"), dict) else {}
+    hm_ver = compat.get_case_version_info(case_manifest)
     summary = case_manifest.get("run_summary") if isinstance(case_manifest.get("run_summary"), dict) else {}
     lines = [
         f"# 案例摘要：{case_id}",
@@ -524,7 +476,7 @@ def build_summary_markdown(
         f"- mode: `{summary.get('mode') or 'unknown'}`",
         f"- roles: `{', '.join(summary.get('roles') or []) or 'none'}`",
         f"- dev_rounds: `{summary.get('dev_rounds', 0)}` / review_rounds: `{summary.get('review_rounds', 0)}`",
-        f"- hc_subagent commit: `{hc_ver.get('commit') or 'unknown'}` (dirty: `{hc_ver.get('dirty')}`)",
+        f"- hitchmesh commit: `{hm_ver.get('commit') or 'unknown'}` (dirty: `{hm_ver.get('dirty')}`)",
         "",
     ]
 
@@ -558,7 +510,7 @@ def build_summary_markdown(
 
 
 def make_index_entry(case_id: str, project: str, rel_dir: str, case_manifest: dict[str, Any]) -> dict[str, Any]:
-    hc_ver = case_manifest.get("hc_subagent") if isinstance(case_manifest.get("hc_subagent"), dict) else {}
+    hm_ver = compat.get_case_version_info(case_manifest)
     summary = case_manifest.get("run_summary") if isinstance(case_manifest.get("run_summary"), dict) else {}
     sessions = case_manifest.get("sessions") if isinstance(case_manifest.get("sessions"), list) else []
     return {
@@ -568,10 +520,10 @@ def make_index_entry(case_id: str, project: str, rel_dir: str, case_manifest: di
         "created_at": case_manifest.get("created_at") or utc_now_iso(),
         "rel_dir": rel_dir,
         "preset": case_manifest.get("preset") or "full",
-        "hc_subagent": {
-            "commit": hc_ver.get("commit"),
-            "branch": hc_ver.get("branch"),
-            "dirty": hc_ver.get("dirty"),
+        compat.CASE_VERSION_KEY: {
+            "commit": hm_ver.get("commit"),
+            "branch": hm_ver.get("branch"),
+            "dirty": hm_ver.get("dirty"),
         },
         "run_summary": summary,
         "sessions_total": len(sessions),
@@ -703,7 +655,7 @@ def pack_into_spool(
     if rc != 0 or not bundle_zip.is_file():
         shutil.rmtree(spool_dir, ignore_errors=True)
         detail = stderr_str.strip() or stdout_str.strip() or f"exit {rc}"
-        raise StoreError(f"hc-run-bundle pack failed: {detail}")
+        raise StoreError(f"hm bundle pack failed: {detail}")
 
     case_manifest: dict[str, Any] = {}
     with zipfile.ZipFile(bundle_zip, "r") as zf:
@@ -802,8 +754,9 @@ def list_live_hc_tasks() -> set[str] | None:
         if not isinstance(t, dict):
             continue
         labels = t.get("labels")
-        if isinstance(labels, dict) and labels.get("hc.task"):
-            tasks.add(str(labels["hc.task"]))
+        task_id = compat.get_label_str(labels, compat.LABEL_TASK)
+        if task_id:
+            tasks.add(task_id)
     return tasks
 
 
@@ -875,7 +828,7 @@ def next_issue_id(ledger_dir: Path) -> str:
 def build_ledger_index_md(issues: list[dict[str, Any]]) -> str:
     lines = [
         "---",
-        'title: "hc-subagent 问题台账总览"',
+        'title: "HitchMesh 问题台账总览"',
         f'updated: "{utc_now_iso()}"',
         "---",
         "",
@@ -928,9 +881,9 @@ def classify_cases_for_issue(
             continue
 
         matched = False
-        hc_ver = entry.get("hc_subagent") if isinstance(entry.get("hc_subagent"), dict) else {}
-        case_commit = str(hc_ver.get("commit") or "").strip()
-        case_dirty = hc_ver.get("dirty")
+        hm_ver = compat.get_case_version_info(entry)
+        case_commit = str(hm_ver.get("commit") or "").strip()
+        case_dirty = hm_ver.get("dirty")
         if fix_commit and case_commit and case_dirty is False:
             anc = is_git_ancestor(repo_root, fix_commit, case_commit)
             if anc is True:
@@ -1051,7 +1004,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
         "spool_dir": str(spool_dir),
         "upload_status": upload_status,
         "message": upload_msg,
-        "hc_subagent": case_manifest.get("hc_subagent"),
+        compat.CASE_VERSION_KEY: compat.get_case_version_info(case_manifest),
     }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1126,32 +1079,34 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             }
         )
 
-    tmp_root = get_tmp_runs_root()
-    if tmp_root.is_dir():
-        for child in sorted(tmp_root.iterdir()):
-            if not child.is_dir():
-                continue
-            key = str(child.resolve())
-            if key in seen_dirs:
-                continue
-            meta = load_json_file(child / META_FILENAME)
-            if isinstance(meta, dict):
-                tid = str(meta.get("task_id") or child.name)
-                proj = str(meta.get("project") or "tmp")
-                wd = str(meta.get("workdir") or meta.get("repo_root") or child)
-            else:
-                tid = child.name
-                proj = "tmp"
-                wd = str(child)
-            seen_dirs.add(key)
-            candidates.append(
-                {
-                    "task_id": tid,
-                    "project": proj,
-                    "repo_root": wd,
-                    "run_dir": child.resolve(),
-                }
-            )
+    for tmp_root in compat.iter_tmp_runs_roots(
+        get_tmp_runs_root(), system_tmp=paths.system_tmp_dir()
+    ):
+        if tmp_root.is_dir():
+            for child in sorted(tmp_root.iterdir()):
+                if not child.is_dir():
+                    continue
+                key = str(child.resolve())
+                if key in seen_dirs:
+                    continue
+                meta = load_json_file(child / META_FILENAME)
+                if isinstance(meta, dict):
+                    tid = str(meta.get("task_id") or child.name)
+                    proj = str(meta.get("project") or "tmp")
+                    wd = str(meta.get("workdir") or meta.get("repo_root") or child)
+                else:
+                    tid = child.name
+                    proj = "tmp"
+                    wd = str(child)
+                seen_dirs.add(key)
+                candidates.append(
+                    {
+                        "task_id": tid,
+                        "project": proj,
+                        "repo_root": wd,
+                        "run_dir": child.resolve(),
+                    }
+                )
 
     now_ts = time.time()
     for cand in candidates:
@@ -1247,8 +1202,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         if args.task and str(c.get("task_id") or "") != args.task:
             continue
         if args.commit:
-            hc_ver = c.get("hc_subagent") if isinstance(c.get("hc_subagent"), dict) else {}
-            if not str(hc_ver.get("commit") or "").startswith(args.commit):
+            hm_ver = compat.get_case_version_info(c)
+            if not str(hm_ver.get("commit") or "").startswith(args.commit):
                 continue
         filtered.append(c)
 
@@ -1258,8 +1213,8 @@ def cmd_list(args: argparse.Namespace) -> int:
         if not filtered:
             print("No cases found.")
         for c in filtered:
-            hc_ver = c.get("hc_subagent") if isinstance(c.get("hc_subagent"), dict) else {}
-            commit = (str(hc_ver.get("commit") or "-"))[:10]
+            hm_ver = compat.get_case_version_info(c)
+            commit = (str(hm_ver.get("commit") or "-"))[:10]
             print(
                 f"{c.get('case_id')}  project={c.get('project')}  task={c.get('task_id')}  "
                 f"commit={commit}  sessions={c.get('sessions_ok', 0)}/{c.get('sessions_total', 0)}"
@@ -1324,7 +1279,7 @@ def cmd_pull(args: argparse.Namespace) -> int:
     if args.issue:
         ledger_dir = get_ledger_dir(cfg, args.ledger_dir)
         if not ledger_dir:
-            raise StoreError("ledger_dir is not configured (pass --ledger-dir or set HC_CASES_LEDGER_DIR)", exit_code=2)
+            raise StoreError("ledger_dir is not configured (pass --ledger-dir or set HM_CASES_LEDGER_DIR)", exit_code=2)
         matched_issue = None
         for item in load_issues(ledger_dir):
             if str(item["frontmatter"].get("id") or "") == args.issue:
@@ -1371,7 +1326,7 @@ def cmd_ledger(args: argparse.Namespace) -> int:
     cfg = load_config(args.config)
     ledger_dir = get_ledger_dir(cfg, args.ledger_dir)
     if not ledger_dir:
-        raise StoreError("ledger_dir is not configured (pass --ledger-dir or set HC_CASES_LEDGER_DIR)", exit_code=2)
+        raise StoreError("ledger_dir is not configured (pass --ledger-dir or set HM_CASES_LEDGER_DIR)", exit_code=2)
 
     action = args.ledger_action
     if action == "init":
@@ -1489,11 +1444,11 @@ def cmd_ledger(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hc-case-store",
-        description="Manage hc-subagent case registry, local spool queue, Drive sync, and issue ledger.",
+        prog="hm case",
+        description="Manage HitchMesh case registry, local spool queue, Drive sync, and issue ledger.",
     )
     parser.add_argument("--config", help="Path to JSON config file")
-    parser.add_argument("--state-dir", help="Override state directory (~/.local/share/hc-cases)")
+    parser.add_argument("--state-dir", help="Override state directory (~/.local/share/hitchmesh/cases)")
     parser.add_argument("--remote", help="Override rclone remote or local directory path")
     parser.add_argument("--ledger-dir", help="Override local Markdown ledger directory")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -1604,7 +1559,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return int(args.func(args))
     except StoreError as exc:
-        eprint(f"hc-case-store: {exc.message}")
+        eprint(f"hm case: {exc.message}")
         return exc.exit_code
 
 

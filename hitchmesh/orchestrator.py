@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Lightweight zero-dependency launcher for hc-subagent workflows.
+"""Lightweight zero-dependency launcher for HitchMesh workflows.
 
 Supports:
-  - init:    Initialize <repo>/.hc-runs/<task-id>/ (fallback /tmp/hc-runs/<task-id>/)
+  - init:    Initialize <repo>/.hm-runs/<task-id>/ (fallback ${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/)
              with task.md skeleton and meta.json
   - spawn:   Detect herdr.space, match hc templates or build safe CLI args,
-             attach standard hc.* / herdr.space labels, launch via hc run --bg,
+             attach standard hm.* / herdr.space labels, launch via hc run --bg,
              and verify first_message.sent
   - wait:    Single-channel wait for idle/done with artifact freshness, native
              field validation, blocked(auth) debounce, and read-only review capture
-  - status:  List terminals filtered by hc.task=<task-id> and runtime artifacts
+  - status:  List terminals filtered by hm.task=<task-id> (legacy labels via compat) and runtime artifacts
   - cleanup: Safely kill/rm task terminals (and optionally clean runtime dir)
-  - list:    List managed run directories across project (.hc-runs/) and /tmp/hc-runs/
+  - list:    List managed run directories across project (.hm-runs/ and legacy dirs via compat) and temp roots
   - prune:   Safely remove orphan run directories with no live hc terminals
 """
 
@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import bundle, case_store, paths
+from . import bundle, case_store, compat, config, paths
 
 SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
 SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
@@ -69,7 +69,7 @@ KNOWN_CLAUDE_MODES = (
     "plan",
 )
 
-PROJECT_RUNS_DIRNAME = ".hc-runs"
+PROJECT_RUNS_DIRNAME = compat.PROJECT_RUNS_DIRNAME
 META_FILENAME = "meta.json"
 LIST_SCOPES = ("all", "project", "tmp")
 WAIT_PROFILES = ("auto", "dev", "review", "final", "none")
@@ -101,10 +101,10 @@ TUI_CHROME_LINE_RE = re.compile(
     r"How's the CLI experience so far\?|\[1\][ \t]*Good[ \t]+\[2\][ \t]*Fine|─{5,})",
     re.IGNORECASE,
 )
-DEFAULT_CONFIG_PATH = Path("~/.config/hc-subagent/config.json")
-DEFAULT_INDEX_PATH = Path("~/.local/state/hc-subagent/index.json")
-KNOWN_CONFIG_KEYS = ("default_cli", "template_candidates", "cli_overrides", "no_space")
-KNOWN_CLI_OVERRIDE_KEYS = ("base_args", "readonly_args")
+DEFAULT_CONFIG_PATH = paths.default_config_path()
+DEFAULT_INDEX_PATH = paths.default_index_path()
+KNOWN_CONFIG_KEYS = config.KNOWN_ORCHESTRATOR_KEYS
+KNOWN_CLI_OVERRIDE_KEYS = config.KNOWN_CLI_OVERRIDE_KEYS
 SKILL_REPO_ROOT = paths.REPO_ROOT
 
 
@@ -113,11 +113,20 @@ def _utc_now_iso() -> str:
 
 
 def get_index_path() -> Path:
-    """Resolve global index.json path, honoring HC_SUBAGENT_INDEX_PATH override."""
-    override = os.environ.get("HC_SUBAGENT_INDEX_PATH")
+    """Resolve global index.json write path, honoring HM_INDEX_PATH override."""
+    override = compat.get_env("HM_INDEX_PATH")
     if override and override.strip():
         return Path(override.strip()).expanduser()
-    return DEFAULT_INDEX_PATH.expanduser()
+    return paths.default_index_path()
+
+
+def _resolve_index_read_path(write_path: Path) -> Path:
+    has_override = bool(compat.get_env("HM_INDEX_PATH", warn=False))
+    return compat.resolve_index_read_path(
+        write_path,
+        paths.xdg_state_home(),
+        explicit=has_override,
+    )
 
 
 def _load_index_runs(index_path: Path) -> Optional[List[Dict[str, Any]]]:
@@ -182,9 +191,10 @@ def upsert_run_index(
     updated_at: Optional[str] = None,
     space_id: Optional[str] = None,
 ) -> None:
-    """Best-effort atomic upsert of a task entry in ~/.local/state/hc-subagent/index.json."""
+    """Best-effort atomic upsert of a task entry in ~/.local/state/hitchmesh/index.json."""
     index_path = get_index_path()
-    runs = _load_index_runs(index_path)
+    read_path = _resolve_index_read_path(index_path)
+    runs = _load_index_runs(read_path)
     if runs is None:
         return
 
@@ -242,9 +252,10 @@ def mark_run_index_status(
 ) -> None:
     """Update status of matching task entries in index.json (or remove them)."""
     index_path = get_index_path()
-    if not index_path.exists():
+    read_path = _resolve_index_read_path(index_path)
+    if not read_path.exists():
         return
-    runs = _load_index_runs(index_path)
+    runs = _load_index_runs(read_path)
     if runs is None:
         return
 
@@ -321,11 +332,11 @@ def update_task_meta_spawn(
 
 
 def _archive_hooks_disabled() -> bool:
-    return bool(parse_env_bool("HC_SUBAGENT_NO_ARCHIVE"))
+    return bool(parse_env_bool("HM_NO_ARCHIVE"))
 
 
-def collect_hc_subagent_version() -> Dict[str, Any]:
-    """Best-effort git version snapshot for hc-subagent."""
+def collect_hitchmesh_version() -> Dict[str, Any]:
+    """Best-effort git version snapshot for HitchMesh."""
     info: Dict[str, Any] = {"commit": None, "branch": None, "dirty": None}
     if not SKILL_REPO_ROOT.is_dir():
         return info
@@ -371,7 +382,7 @@ def soft_register_task(
     scope: str = "project",
     mode: str = "",
 ) -> None:
-    """Non-blocking hook: register task run_dir into hc-case-store registry."""
+    """Non-blocking hook: register task run_dir into hm case registry."""
     if _archive_hooks_disabled():
         return
     argv = [
@@ -392,7 +403,7 @@ def soft_register_task(
     rc, stdout, stderr = _call_in_process(case_store.main, argv)
     if rc != 0:
         detail = stderr.strip() or stdout.strip()
-        eprint(f"warning: hc-case-store register skipped: {detail}")
+        eprint(f"warning: hm case register skipped: {detail}")
 
 
 def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> None:
@@ -411,7 +422,7 @@ def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> No
     rc, stdout, stderr = _call_in_process(bundle.main, argv)
     if rc != 0:
         detail = stderr.strip() or stdout.strip()
-        eprint(f"warning: hc-run-bundle bind skipped: {detail}")
+        eprint(f"warning: hm bundle bind skipped: {detail}")
 
 
 def soft_archive_task(task_id: str, cwd: str, run_dir: Path) -> Optional[str]:
@@ -432,23 +443,20 @@ def soft_archive_task(task_id: str, cwd: str, run_dir: Path) -> Optional[str]:
     rc, stdout, stderr = _call_in_process(case_store.main, argv)
     if rc != 0:
         detail = stderr.strip() or stdout.strip()
-        eprint(f"warning: hc-case-store archive skipped: {detail}")
+        eprint(f"warning: hm case archive skipped: {detail}")
         return None
     try:
         data = json.loads(stdout)
         if isinstance(data, dict):
             return str(data.get("case_id") or "") or None
     except json.JSONDecodeError as exc:
-        eprint(f"warning: hc-case-store archive skipped: {exc}")
+        eprint(f"warning: hm case archive skipped: {exc}")
     return None
 
 
 def get_tmp_runs_root() -> Path:
-    """Resolve the non-Git temp runs container, honoring HC_SUBAGENT_TMP_ROOT."""
-    override = os.environ.get("HC_SUBAGENT_TMP_ROOT")
-    if override and override.strip():
-        return Path(override.strip()).expanduser().resolve()
-    return Path(tempfile.gettempdir()) / "hc-runs"
+    """Resolve the non-Git temp runs container: HM_TMP_ROOT > ${XDG_RUNTIME_DIR}/hm-runs > /tmp/hm-runs."""
+    return paths.get_tmp_runs_root()
 
 
 TMP_RUNS_ROOT = get_tmp_runs_root()
@@ -525,10 +533,10 @@ def resolve_task_dir(
     """Resolve the runtime directory for a task.
 
     Priority:
-      1. --run-dir or $HC_SUBAGENT_RUN_DIR (exact directory)
-      2. $HC_SUBAGENT_RUNS_ROOT/<task-id>
-      3. <git-main-repo-root>/.hc-runs/<task-id> (shared across worktrees)
-      4. $HC_SUBAGENT_TMP_ROOT/<task-id> or <tempdir>/hc-runs/<task-id> (non-Git fallback)
+      1. --run-dir or $HM_RUN_DIR (exact directory; legacy fallback via compat)
+      2. $HM_RUNS_ROOT/<task-id> (legacy fallback via compat)
+      3. <git-main-repo-root>/.hm-runs/<task-id> (shared across worktrees)
+      4. $HM_TMP_ROOT/<task-id> or ${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id> (non-Git fallback)
 
     Returns (run_dir, scope, repo_root).
     """
@@ -536,11 +544,11 @@ def resolve_task_dir(
     wd = Path(workdir or ".").expanduser().resolve()
     repo_root = detect_git_main_root(wd)
 
-    run_dir_override = explicit_run_dir or os.environ.get("HC_SUBAGENT_RUN_DIR")
+    run_dir_override = explicit_run_dir or compat.get_env("HM_RUN_DIR")
     if run_dir_override:
         return Path(run_dir_override).expanduser().resolve(), "custom", repo_root
 
-    runs_root_override = os.environ.get("HC_SUBAGENT_RUNS_ROOT")
+    runs_root_override = compat.get_env("HM_RUNS_ROOT")
     if runs_root_override:
         return (
             Path(runs_root_override).expanduser().resolve() / task_id,
@@ -558,33 +566,33 @@ def resolve_existing_task_dir(
     workdir: Optional[str] = None,
     explicit_run_dir: Optional[str] = None,
 ) -> Tuple[Path, str, Optional[Path]]:
-    """Resolve an existing task runtime dir, falling back to /tmp/hc-runs and legacy /tmp/hc-*."""
+    """Resolve an existing task runtime dir across project runs (via compat) and temp roots."""
     run_dir, scope, repo_root = resolve_task_dir(
         task_id, workdir=workdir, explicit_run_dir=explicit_run_dir
     )
     if (
         explicit_run_dir
-        or os.environ.get("HC_SUBAGENT_RUN_DIR")
-        or os.environ.get("HC_SUBAGENT_RUNS_ROOT")
+        or compat.get_env("HM_RUN_DIR", warn=False)
+        or compat.get_env("HM_RUNS_ROOT", warn=False)
     ):
         return run_dir, scope, repo_root
     if run_dir.is_dir():
         return run_dir, scope, repo_root
 
-    tmp_cand = get_tmp_runs_root() / task_id
-    if tmp_cand != run_dir and tmp_cand.is_dir():
-        return tmp_cand, "tmp", repo_root
+    if repo_root is not None:
+        existing_proj = compat.find_existing_project_task_dir(repo_root, task_id)
+        if existing_proj is not None:
+            return existing_proj, "project", repo_root
 
-    legacy_runs_cand = Path("/tmp") / "hc-runs" / task_id
-    if (
-        legacy_runs_cand != run_dir
-        and legacy_runs_cand != tmp_cand
-        and legacy_runs_cand.is_dir()
+    for tmp_root in compat.iter_tmp_runs_roots(
+        get_tmp_runs_root(), system_tmp=paths.system_tmp_dir()
     ):
-        return legacy_runs_cand, "tmp", repo_root
+        tmp_cand = tmp_root / task_id
+        if tmp_cand != run_dir and tmp_cand.is_dir():
+            return tmp_cand, "tmp", repo_root
 
-    legacy_cand = Path("/tmp") / f"hc-{task_id}"
-    if legacy_cand.is_dir():
+    legacy_cand = compat.find_legacy_tmp_task_dir(task_id)
+    if legacy_cand is not None:
         return legacy_cand, "tmp-legacy", repo_root
 
     return run_dir, scope, repo_root
@@ -597,12 +605,13 @@ def assert_safe_rmtree_target(target: Path) -> None:
         Path("/").resolve(),
         Path.home().resolve(),
         Path("/tmp").resolve(),
-        Path("/tmp/hc-runs").resolve(),
-        Path(tempfile.gettempdir()).resolve(),
-        (Path(tempfile.gettempdir()) / "hc-runs").resolve(),
-        get_tmp_runs_root().resolve(),
+        paths.system_tmp_dir().resolve(),
     }
-    if resolved in forbidden or resolved.name == PROJECT_RUNS_DIRNAME:
+    for root in compat.iter_tmp_runs_roots(
+        get_tmp_runs_root(), system_tmp=paths.system_tmp_dir()
+    ):
+        forbidden.add(root.resolve())
+    if resolved in forbidden or compat.is_protected_runs_dirname(resolved.name):
         raise LauncherError(
             f"Refusing to remove protected directory: {resolved}", exit_code=2
         )
@@ -706,20 +715,8 @@ def get_caller_info(caller_id: Optional[str]) -> Dict[str, Any]:
 
 
 def parse_env_bool(var_name: str) -> Optional[bool]:
-    """Parse a boolean environment variable; warn and return None if unrecognized."""
-    raw = os.environ.get(var_name)
-    if raw is None or not raw.strip():
-        return None
-    lowered = raw.strip().lower()
-    if lowered in ("1", "true", "yes", "on"):
-        return True
-    if lowered in ("0", "false", "no", "off"):
-        return False
-    eprint(
-        f"warning: invalid boolean {var_name}='{raw}' "
-        "(expected 1/0/true/false/yes/no/on/off); ignoring"
-    )
-    return None
+    """Parse a boolean environment variable (with legacy fallback via compat)."""
+    return compat.parse_env_bool(var_name)
 
 
 def detect_herdr_space(
@@ -793,125 +790,11 @@ def _validate_str_list(value: Any, field_name: str) -> List[str]:
 
 
 def load_config(explicit_config: Optional[str] = None) -> Dict[str, Any]:
-    """Load and validate optional zero-dependency JSON configuration.
-
-    Path priority:
-      1. --config <path>
-      2. $HC_SUBAGENT_CONFIG (when non-empty)
-      3. ~/.config/hc-subagent/config.json (silently ignored if missing)
-    """
-    env_config = os.environ.get("HC_SUBAGENT_CONFIG")
-    if explicit_config is not None:
-        if not explicit_config.strip():
-            raise LauncherError("Invalid --config: path must not be empty", exit_code=2)
-        config_path = Path(explicit_config.strip()).expanduser()
-        is_explicit = True
-    elif env_config and env_config.strip():
-        config_path = Path(env_config.strip()).expanduser()
-        is_explicit = True
-    else:
-        config_path = DEFAULT_CONFIG_PATH.expanduser()
-        is_explicit = False
-
-    if not config_path.exists():
-        if is_explicit:
-            raise LauncherError(f"Config file not found: {config_path}", exit_code=2)
-        return {}
-
+    """Load and validate orchestrator section from unified HitchMesh config."""
     try:
-        raw_text = config_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LauncherError(
-            f"Failed to read config file {config_path}: {exc}", exit_code=2
-        ) from exc
-
-    try:
-        data = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise LauncherError(
-            f"Invalid JSON in config file {config_path}: {exc}", exit_code=2
-        ) from exc
-
-    if not isinstance(data, dict):
-        raise LauncherError(
-            f"Invalid config file {config_path}: top-level value must be a JSON object",
-            exit_code=2,
-        )
-
-    for key in data:
-        if key not in KNOWN_CONFIG_KEYS:
-            eprint(f"warning: unknown config key '{key}' in {config_path}; ignoring")
-
-    validated: Dict[str, Any] = {}
-
-    if "default_cli" in data:
-        raw_cli = data["default_cli"]
-        if not isinstance(raw_cli, str):
-            raise LauncherError(
-                "Invalid config field 'default_cli': expected string", exit_code=2
-            )
-        validated["default_cli"] = raw_cli
-
-    if "no_space" in data:
-        raw_no_space = data["no_space"]
-        if not isinstance(raw_no_space, bool):
-            raise LauncherError(
-                "Invalid config field 'no_space': expected boolean", exit_code=2
-            )
-        validated["no_space"] = raw_no_space
-
-    if "template_candidates" in data:
-        raw_tc = data["template_candidates"]
-        if not isinstance(raw_tc, dict):
-            raise LauncherError(
-                "Invalid config field 'template_candidates': expected object mapping role to list of strings",
-                exit_code=2,
-            )
-        tc: Dict[str, List[str]] = {}
-        for role_key, cand_list in raw_tc.items():
-            if role_key not in SUPPORTED_ROLES:
-                eprint(
-                    f"warning: unknown role '{role_key}' in config template_candidates "
-                    f"(supported: {', '.join(SUPPORTED_ROLES)})"
-                )
-            tc[str(role_key)] = _validate_str_list(
-                cand_list, f"template_candidates.{role_key}"
-            )
-        validated["template_candidates"] = tc
-
-    if "cli_overrides" in data:
-        raw_co = data["cli_overrides"]
-        if not isinstance(raw_co, dict):
-            raise LauncherError(
-                "Invalid config field 'cli_overrides': expected object mapping CLI name to override object",
-                exit_code=2,
-            )
-        co: Dict[str, Dict[str, List[str]]] = {}
-        for cli_key, override_obj in raw_co.items():
-            if not isinstance(override_obj, dict):
-                raise LauncherError(
-                    f"Invalid config field 'cli_overrides.{cli_key}': expected object",
-                    exit_code=2,
-                )
-            if cli_key not in SUPPORTED_CLIS:
-                eprint(
-                    f"warning: unknown CLI '{cli_key}' in config cli_overrides "
-                    f"(supported: {', '.join(SUPPORTED_CLIS)})"
-                )
-            entry: Dict[str, List[str]] = {}
-            for sub_key, sub_val in override_obj.items():
-                if sub_key not in KNOWN_CLI_OVERRIDE_KEYS:
-                    eprint(
-                        f"warning: unknown key 'cli_overrides.{cli_key}.{sub_key}' in config; ignoring"
-                    )
-                    continue
-                entry[sub_key] = _validate_str_list(
-                    sub_val, f"cli_overrides.{cli_key}.{sub_key}"
-                )
-            co[str(cli_key)] = entry
-        validated["cli_overrides"] = co
-
-    return validated
+        return config.load_orchestrator_config(explicit_config)
+    except config.ConfigError as exc:
+        raise LauncherError(exc.message, exit_code=exc.exit_code) from exc
 
 
 def detect_caller_cli_and_model(
@@ -921,7 +804,7 @@ def detect_caller_cli_and_model(
 ) -> Tuple[Optional[str], Optional[str]]:
     """Infer calling CLI and model from caller terminal metadata.
 
-    When fallback=True (default), falls back to HC_DEFAULT_CLI > config.default_cli > 'agy'
+    When fallback=True (default), falls back to HM_DEFAULT_CLI > config.default_cli > 'agy'
     with a stderr warning if the caller CLI cannot be detected.
     When fallback=False, returns (None, model) without warning or fallback.
     """
@@ -935,20 +818,20 @@ def detect_caller_cli_and_model(
     if not cli and isinstance(fg_argv, list) and fg_argv:
         cli = normalize_cli_name(str(fg_argv[0]))
     if not cli:
-        cli = normalize_cli_name(os.environ.get("HC_CALLER_CLI"))
+        cli = normalize_cli_name(compat.get_env("HM_CALLER_CLI"))
     if not cli and fallback:
-        raw_default = os.environ.get("HC_DEFAULT_CLI")
+        raw_default = compat.get_env("HM_DEFAULT_CLI")
         if raw_default and raw_default.strip():
             normalized_default = normalize_cli_name(raw_default.strip())
             if normalized_default:
                 cli = normalized_default
                 eprint(
-                    f"warning: could not detect caller CLI from terminal metadata or HC_CALLER_CLI; "
-                    f"falling back to HC_DEFAULT_CLI='{cli}'"
+                    f"warning: could not detect caller CLI from terminal metadata or HM_CALLER_CLI; "
+                    f"falling back to HM_DEFAULT_CLI='{cli}'"
                 )
             else:
                 eprint(
-                    f"warning: invalid HC_DEFAULT_CLI='{raw_default}'; "
+                    f"warning: invalid HM_DEFAULT_CLI='{raw_default}'; "
                     f"trying next fallback"
                 )
         if not cli and config_default_cli and config_default_cli.strip():
@@ -956,7 +839,7 @@ def detect_caller_cli_and_model(
             if normalized_cfg:
                 cli = normalized_cfg
                 eprint(
-                    f"warning: could not detect caller CLI from terminal metadata or HC_CALLER_CLI; "
+                    f"warning: could not detect caller CLI from terminal metadata or HM_CALLER_CLI; "
                     f"falling back to config.default_cli='{cli}'"
                 )
             else:
@@ -970,7 +853,7 @@ def detect_caller_cli_and_model(
                 config_default_cli and config_default_cli.strip()
             ):
                 eprint(
-                    "warning: could not detect caller CLI from terminal metadata or HC_CALLER_CLI; "
+                    "warning: could not detect caller CLI from terminal metadata or HM_CALLER_CLI; "
                     "falling back to default 'agy'"
                 )
             elif (raw_default and raw_default.strip()) and not (
@@ -1249,10 +1132,10 @@ def build_task_md(
         f"## 4. 硬性约束与交接协议\n\n"
         f"- 严禁执行 `git commit`、`git push`、`git worktree add` 或任何分支写操作。\n"
         f"- 严禁 L2（`dev` / `review`）拉起嵌套子代理。\n"
-        f"- 严禁 `coord` 使用 `hc keys` 替 L2 批准写文件或越权命令弹窗。\n"
+        f"- 严禁 `coord` 使用 `hm term keys` 替 L2 批准写文件或越权命令弹窗。\n"
         f"- 严格串行：`dev` 停稳后才允许唤醒 `review` 共享同一工作区。\n"
         f"- 运行产物统一写入 `{run_dir}/`：`dev-r<N>.md`、`review-r<N>.md`、`final.md`（其中 `final.md` 需包含 `status` 与 `retro_recommended` 字段）。\n"
-        f"- ADR-004 单通道等待：L2 完成并落盘报告（或只读 `review` 在终端输出完整报告）后直接结束本轮对话进入 `idle` 待命，不要调用 `hc send` 回执；父侧统一使用 `hc-subagent.py wait` 完成停稳等待、元信息/原生字段校验与只读 `review` 终端采集（`--read-lines 700`）。\n"
+        f"- ADR-004 单通道等待：L2 完成并落盘报告（或只读 `review` 在终端输出完整报告）后直接结束本轮对话进入 `idle` 待命，不要调用 `hm term send` 回执；父侧统一使用 `hm wait` 完成停稳等待、元信息/原生字段校验与只读 `review` 终端采集（`--read-lines 700`）。\n"
     )
 
 
@@ -1303,7 +1186,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         "created_at": created_at,
         "updated_at": created_at,
         "terminals": [],
-        "hc_subagent": collect_hc_subagent_version(),
+        compat.CASE_VERSION_KEY: collect_hitchmesh_version(),
     }
     _atomic_write_text(meta_file, json.dumps(meta_payload, ensure_ascii=False, indent=2))
     upsert_run_index(
@@ -1362,7 +1245,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     elif args.space:
         effective_no_space = False
     else:
-        env_no_space = parse_env_bool("HC_SUBAGENT_NO_SPACE")
+        env_no_space = parse_env_bool("HM_NO_SPACE")
         if env_no_space is not None:
             effective_no_space = env_no_space
         else:
@@ -1437,11 +1320,11 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         )
 
     hc_cmd: List[str] = ["hc", "run", "--bg", "--json", "--name", name, "--cwd", cwd]
-    labels: Dict[str, str] = {"hc.role": args.role}
+    labels: Dict[str, str] = {compat.LABEL_ROLE: args.role}
     if args.task:
-        labels["hc.task"] = args.task
+        labels[compat.LABEL_TASK] = args.task
     if parent_id:
-        labels["hc.parent"] = parent_id
+        labels[compat.LABEL_PARENT] = parent_id
     if space_id:
         labels["herdr.space"] = space_id
 
@@ -1569,7 +1452,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
 
 def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, Any]]:
     validate_task_id(task_id)
-    cmd = ["hc", "ls", "--label", f"hc.task={task_id}", "--json"]
+    cmd = ["hc", "ls", "--json"]
     if include_finished:
         cmd.insert(2, "--all")
     data = run_json_cmd(cmd)
@@ -1581,8 +1464,17 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
         if not isinstance(t, dict):
             continue
         addr = t.get("address")
+        raw_labels = t.get("labels") if isinstance(t.get("labels"), dict) else None
+        if raw_labels is not None and compat.get_label_str(raw_labels, compat.LABEL_TASK) != task_id:
+            continue
         detail = get_caller_info(str(addr)) if addr else {}
-        labels = detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
+        labels = (
+            detail.get("labels")
+            if isinstance(detail.get("labels"), dict)
+            else (raw_labels or {})
+        )
+        if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
+            continue
         status_obj = (
             detail.get("status") if isinstance(detail.get("status"), dict) else {}
         )
@@ -1590,8 +1482,10 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
             {
                 "address": addr,
                 "name": t.get("name"),
-                "role": labels.get("hc.role") or "-",
-                "parent": labels.get("hc.parent") or t.get("parent") or "-",
+                "role": compat.get_label_str(labels, compat.LABEL_ROLE, "-"),
+                "parent": compat.get_label_str(labels, compat.LABEL_PARENT)
+                or t.get("parent")
+                or "-",
                 "state": detail.get("state") or t.get("state") or "-",
                 "status": status_obj.get("state") or t.get("status") or "-",
                 "turn": detail.get("turn")
@@ -1857,7 +1751,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
 def list_all_hc_terminals() -> Tuple[
     Optional[Dict[str, Dict[str, int]]], Optional[str]
 ]:
-    """Query `hc ls --all --json` and aggregate live/total terminal counts per hc.task."""
+    """Query `hc ls --all --json` and aggregate live/total terminal counts per task (via compat)."""
     try:
         data = run_json_cmd(["hc", "ls", "--all", "--json"])
     except LauncherError as exc:
@@ -1878,7 +1772,7 @@ def list_all_hc_terminals() -> Tuple[
             labels = (
                 detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
             )
-        task_id = labels.get("hc.task")
+        task_id = compat.get_label_str(labels, compat.LABEL_TASK)
         if not task_id:
             continue
         bucket = counts.setdefault(str(task_id), {"live": 0, "total": 0})
@@ -1901,9 +1795,13 @@ def scan_run_entries(
         wd = Path(workdir or ".").expanduser().resolve()
         repo_root = detect_git_main_root(wd)
         if scope in ("all", "project") and repo_root is not None:
-            roots.append((repo_root / PROJECT_RUNS_DIRNAME, "project"))
+            for proj_root in compat.iter_project_runs_roots(repo_root):
+                roots.append((proj_root, "project"))
         if scope in ("all", "tmp"):
-            roots.append((get_tmp_runs_root(), "tmp"))
+            for tmp_root in compat.iter_tmp_runs_roots(
+                get_tmp_runs_root(), system_tmp=paths.system_tmp_dir()
+            ):
+                roots.append((tmp_root, "tmp"))
 
     hc_counts, hc_warn = list_all_hc_terminals()
     now = datetime.now(timezone.utc)
@@ -1994,7 +1892,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         return 0
 
     if not entries:
-        print("No managed hc-subagent run directories found.")
+        print("No managed HitchMesh run directories found.")
         return 0
 
     headers = ("TASK", "SCOPE", "STATE", "LIVE/TOT", "FILES", "AGE", "PROJECT", "PATH")
@@ -2479,9 +2377,8 @@ def _resolve_wait_target(
             raise LauncherError("--terminal must not be empty", exit_code=2)
         info = get_caller_info(addr)
         labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
-        resolved_role = args.role or (
-            str(labels["hc.role"]) if labels.get("hc.role") else None
-        )
+        role_from_label = compat.get_label_str(labels, compat.LABEL_ROLE)
+        resolved_role = args.role or (role_from_label if role_from_label else None)
         return addr, info, run_dir, resolved_role
 
     if not args.task:
@@ -2977,15 +2874,15 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="hc-subagent.py",
-        description="Manage hc-subagent workflows (init, spawn, wait, status, cleanup, list, prune).",
+        prog="hm",
+        description="Manage HitchMesh workflows (init, spawn, wait, status, cleanup, list, prune).",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     # init
     p_init = sub.add_parser(
         "init",
-        help="Initialize <repo>/.hc-runs/<task-id>/ (or $HC_SUBAGENT_TMP_ROOT / <tempdir>/hc-runs/<task-id>/) with task.md and meta.json",
+        help="Initialize <repo>/.hm-runs/<task-id>/ (or $HM_TMP_ROOT / ${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/) with task.md and meta.json",
     )
     p_init.add_argument("--task", required=True, help="Task ID (e.g. auth-fix)")
     p_init.add_argument("--goal", help="Frozen task goal")
@@ -3000,7 +2897,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_init.add_argument(
         "--run-dir",
-        help="Override runtime directory (default: <repo>/.hc-runs/<task-id> or $HC_SUBAGENT_TMP_ROOT / <tempdir>/hc-runs/<task-id>)",
+        help="Override runtime directory (default: <repo>/.hm-runs/<task-id> or $HM_TMP_ROOT / ${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>)",
     )
     p_init.add_argument(
         "--max-rounds", type=int, default=3, help="Max coord iterations (default: 3)"
@@ -3021,7 +2918,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument(
         "--role", required=True, choices=SUPPORTED_ROLES, help="Worker role"
     )
-    p_spawn.add_argument("--task", help="Task ID for hc.task label and default naming")
+    p_spawn.add_argument("--task", help="Task ID for hm.task label and default naming")
     p_spawn.add_argument("--name", help="Terminal name (1-32 chars [a-z0-9_-])")
     p_spawn.add_argument(
         "--cwd", default=".", help="Working directory (default: current dir)"
@@ -3040,7 +2937,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_spawn.add_argument(
         "--config",
-        help="Path to optional JSON config file (default: $HC_SUBAGENT_CONFIG or ~/.config/hc-subagent/config.json)",
+        help="Path to optional JSON config file (default: $HM_CONFIG or ~/.config/hitchmesh/config.json)",
     )
     p_spawn.add_argument(
         "--extra-arg",
@@ -3064,10 +2961,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument(
         "--no-space",
         action="store_true",
-        help="Omit herdr.space label (default: true; also configurable via $HC_SUBAGENT_NO_SPACE or config.no_space)",
+        help="Omit herdr.space label (default: true; also configurable via $HM_NO_SPACE or config.no_space)",
     )
     p_spawn.add_argument(
-        "--parent", help="Override parent terminal ID / hc.parent label"
+        "--parent", help="Override parent terminal ID / hm.parent label"
     )
     p_spawn.add_argument(
         "--outlive-parent", action="store_true", help="Pass --outlive-parent to hc run"
@@ -3093,12 +2990,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument(
         "--role",
         choices=SUPPORTED_ROLES,
-        help="Filter task terminals by hc.role when --terminal is omitted",
+        help="Filter task terminals by hm.role when --terminal is omitted",
     )
     p_wait.add_argument(
         "--workdir",
         default=".",
-        help="Workspace directory for resolving .hc-runs/ (default: current dir)",
+        help="Workspace directory for resolving .hm-runs/ (default: current dir)",
     )
     p_wait.add_argument("--run-dir", help="Explicit runtime directory override")
     p_wait.add_argument(
@@ -3157,7 +3054,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_status.add_argument(
         "--workdir",
         default=".",
-        help="Workspace directory for resolving .hc-runs/ (default: current dir)",
+        help="Workspace directory for resolving .hm-runs/ (default: current dir)",
     )
     p_status.add_argument("--run-dir", help="Explicit runtime directory override")
     p_status.add_argument(
@@ -3172,7 +3069,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_clean.add_argument(
         "--workdir",
         default=".",
-        help="Workspace directory for resolving .hc-runs/ (default: current dir)",
+        help="Workspace directory for resolving .hm-runs/ (default: current dir)",
     )
     p_clean.add_argument("--run-dir", help="Explicit runtime directory override")
     p_clean.add_argument(
@@ -3199,12 +3096,12 @@ def build_parser() -> argparse.ArgumentParser:
     # list
     p_list = sub.add_parser(
         "list",
-        help="List managed run directories in <repo>/.hc-runs/ and temp hc-runs/ ($HC_SUBAGENT_TMP_ROOT or <tempdir>/hc-runs/)",
+        help="List managed run directories in <repo>/.hm-runs/ and temp hm-runs/ ($HM_TMP_ROOT or ${XDG_RUNTIME_DIR:-/tmp}/hm-runs/)",
     )
     p_list.add_argument(
         "--workdir",
         default=".",
-        help="Workspace directory for locating <repo>/.hc-runs/ (default: current dir)",
+        help="Workspace directory for locating <repo>/.hm-runs/ (default: current dir)",
     )
     p_list.add_argument(
         "--scope",
@@ -3226,7 +3123,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument(
         "--workdir",
         default=".",
-        help="Workspace directory for locating <repo>/.hc-runs/ (default: current dir)",
+        help="Workspace directory for locating <repo>/.hm-runs/ (default: current dir)",
     )
     p_prune.add_argument(
         "--scope",

@@ -199,33 +199,37 @@ class TestHcRunBundle(unittest.TestCase):
         make_executable(
             self.mock_hc,
             f"""#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 args = sys.argv[1:]
 if args[:2] == ["ls", "--json"]:
     print(json.dumps([
         {{
             "address": "t10a",
             "name": "coord-demo",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "demo-task", "hc.role": "coord", "hc.parent": "t00"}},
+            "labels": {{"hm.task": "demo-task", "hm.role": "coord", "hm.parent": "t00"}},
         }},
         {{
             "address": "t10b",
             "name": "review-demo",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "demo-task", "hc.role": "review", "hc.parent": "t10a"}},
+            "labels": {{"hm.task": "demo-task", "hm.role": "review", "hm.parent": "t10a"}},
         }},
         {{
             "address": "t10c",
             "name": "nosess-demo",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "demo-task", "hc.role": "dev", "hc.parent": "t10a"}},
+            "labels": {{"hm.task": "demo-task", "hm.role": "dev", "hm.parent": "t10a"}},
         }},
         {{
             "address": "t99x",
             "name": "other-task",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "other", "hc.role": "dev"}},
+            "labels": {{"hm.task": "other", "hm.role": "dev"}},
         }},
     ]))
 elif args[:2] == ["get", "--json"]:
@@ -233,55 +237,53 @@ elif args[:2] == ["get", "--json"]:
     print(json.dumps({{
         "address": tid,
         "name": f"term-{{tid}}",
+        "state": "live",
+        "pid": {os.getpid()},
         "cwd": {json.dumps(str(self.repo_dir))},
-        "labels": {{"hc.role": "single"}},
+        "labels": {{"hm.role": "single"}},
     }}))
 else:
     sys.exit(1)
 """,
         )
-        make_executable(
-            self.mock_hc_session,
-            f"""#!/usr/bin/env python3
-import json, sys
-tid = sys.argv[2]
-records = {{
-    "t10a": {{
-        "agent": "agy",
-        "session_id": {json.dumps(self.agy_sid)},
-        "terminal_id": "t10a",
-        "pid": 1001,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:10Z",
-    }},
-    "t10b": {{
-        "agent": "pi",
-        "session_id": {json.dumps(self.pi_sid)},
-        "terminal_id": "t10b",
-        "pid": 1002,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:11Z",
-    }},
-    "t10c": {{
-        "agent": "pi",
-        "session_id": "pi-missing-9999",
-        "terminal_id": "t10c",
-        "pid": 1003,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:12Z",
-    }},
-}}
-if tid in records:
-    print(json.dumps(records[tid]))
-    sys.exit(0)
-sys.stderr.write(f"no record for {{tid}}\\n")
-sys.exit(1)
-""",
-        )
+        self.session_cache_dir = self.root / "hm-session-cache"
+        self.session_cache_dir.mkdir(parents=True, exist_ok=True)
+        import hashlib
+        from hitchmesh import session as hm_session
+        sock_hash = hashlib.sha256(hm_session.resolve_socket().encode("utf-8")).hexdigest()[:16]
+        for rec in (
+            {
+                "agent": "agy",
+                "session_id": self.agy_sid,
+                "terminal_id": "t10a",
+                "pid": os.getpid(),
+                "cwd": str(self.repo_dir),
+                "updated_at": "2026-12-24T09:00:10Z",
+            },
+            {
+                "agent": "pi",
+                "session_id": self.pi_sid,
+                "terminal_id": "t10b",
+                "pid": os.getpid(),
+                "cwd": str(self.repo_dir),
+                "updated_at": "2026-12-24T09:00:11Z",
+            },
+            {
+                "agent": "pi",
+                "session_id": "pi-missing-9999",
+                "terminal_id": "t10c",
+                "pid": os.getpid(),
+                "cwd": str(self.repo_dir),
+                "updated_at": "2026-12-24T09:00:12Z",
+            },
+        ):
+            (self.session_cache_dir / f"{sock_hash}__{rec['terminal_id']}.json").write_text(
+                json.dumps(rec), encoding="utf-8"
+            )
 
         self.env = os.environ.copy()
         self.env["HC_BIN"] = str(self.mock_hc)
-        self.env["HC_SESSION_BIN"] = str(self.mock_hc_session)
+        self.env["HM_SESSION_CACHE_DIR"] = str(self.session_cache_dir)
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -349,9 +351,9 @@ sys.exit(1)
 
         case_json = json.loads((out_dir / "case.json").read_text(encoding="utf-8"))
         self.assertEqual(case_json["schema_version"], 2)
-        self.assertIn("hc_subagent", case_json)
-        self.assertIn("commit", case_json["hc_subagent"])
-        self.assertIn("dirty", case_json["hc_subagent"])
+        self.assertIn("hitchmesh", case_json)
+        self.assertIn("commit", case_json["hitchmesh"])
+        self.assertIn("dirty", case_json["hitchmesh"])
         self.assertEqual(case_json["run_summary"]["mode"], "orchestrate")
         self.assertTrue(case_json["run_summary"]["has_final"])
         self.assertEqual(
@@ -414,7 +416,7 @@ sys.exit(1)
             self.assertIn("case.json", names)
             case_manifest = json.loads(zf.read("case.json").decode("utf-8"))
             self.assertEqual(case_manifest["schema_version"], 2)
-            self.assertNotIn(str(Path.home()), str(case_manifest["hc_subagent"].get("repo_root") or ""))
+            self.assertNotIn(str(Path.home()), str(case_manifest["hitchmesh"].get("repo_root") or ""))
             self.assertEqual(
                 sum(1 for s in case_manifest["sessions"] if s["status"] == "ok"),
                 2,
@@ -512,22 +514,26 @@ if args[:2] == ["ls", "--json"]:
         {{
             "address": "t10a",
             "name": "coord-demo",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "demo-task", "hc.role": "coord", "hc.parent": "t00"}},
+            "labels": {{"hm.task": "demo-task", "hm.role": "coord", "hm.parent": "t00"}},
         }},
         {{
             "address": "t10b",
             "name": "review-demo",
+            "state": "live",
             "cwd": {json.dumps(str(self.repo_dir))},
-            "labels": {{"hc.task": "demo-task", "hc.role": "review", "hc.parent": "t10a"}},
+            "labels": {{"hm.task": "demo-task", "hm.role": "review", "hm.parent": "t10a"}},
         }},
     ]))
 elif args[:2] == ["get", "--json"]:
     tid = args[-1]
-    labels = {{}} if tid == "t00" else {{"hc.role": "single"}}
+    labels = {{}} if tid == "t00" else {{"hm.role": "single"}}
     print(json.dumps({{
         "address": tid,
         "name": "" if tid == "t00" else f"term-{{tid}}",
+        "state": "live",
+        "pid": {os.getpid()},
         "cwd": {json.dumps(str(self.repo_dir))},
         "labels": labels,
     }}))
@@ -535,42 +541,21 @@ else:
     sys.exit(1)
 """,
         )
-        make_executable(
-            self.mock_hc_session,
-            f"""#!/usr/bin/env python3
-import json, sys
-tid = sys.argv[2]
-records = {{
-    "t00": {{
-        "agent": "agy",
-        "session_id": {json.dumps(parent_sid)},
-        "terminal_id": "t00",
-        "pid": 1000,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:05Z",
-    }},
-    "t10a": {{
-        "agent": "agy",
-        "session_id": {json.dumps(self.agy_sid)},
-        "terminal_id": "t10a",
-        "pid": 1001,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:10Z",
-    }},
-    "t10b": {{
-        "agent": "pi",
-        "session_id": {json.dumps(self.pi_sid)},
-        "terminal_id": "t10b",
-        "pid": 1002,
-        "cwd": {json.dumps(str(self.repo_dir))},
-        "updated_at": "2026-12-24T09:00:11Z",
-    }},
-}}
-if tid in records:
-    print(json.dumps(records[tid]))
-    sys.exit(0)
-sys.exit(1)
-""",
+        import hashlib
+        from hitchmesh import session as hm_session
+        sock_hash = hashlib.sha256(hm_session.resolve_socket().encode("utf-8")).hexdigest()[:16]
+        (self.session_cache_dir / f"{sock_hash}__t00.json").write_text(
+            json.dumps(
+                {
+                    "agent": "agy",
+                    "session_id": parent_sid,
+                    "terminal_id": "t00",
+                    "pid": os.getpid(),
+                    "cwd": str(self.repo_dir),
+                    "updated_at": "2026-12-24T09:00:05Z",
+                }
+            ),
+            encoding="utf-8",
         )
 
         # 1. --no-parent excludes t00
