@@ -12,7 +12,7 @@ import tempfile
 import unittest
 import zipfile
 
-import pi_extract as mod
+from hitchmesh.adapters.pi import extract as mod
 
 
 def _write_session_file(

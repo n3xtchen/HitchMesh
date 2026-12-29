@@ -15,10 +15,9 @@ import unittest
 from unittest import mock
 import zipfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import hc_run_bundle  # noqa: E402
+from hitchmesh import bundle as hc_run_bundle  # noqa: E402
 
-SCRIPT = Path(__file__).resolve().parent / "hc_run_bundle.py"
+SCRIPT = Path(__file__).resolve().parents[1] / "hitchmesh" / "bundle.py"
 
 
 def make_executable(path: Path, content: str) -> None:

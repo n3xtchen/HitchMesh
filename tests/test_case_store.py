@@ -13,12 +13,12 @@ import time
 import unittest
 import zipfile
 
-SCRIPT_DIR = Path(__file__).resolve().parent
-SCRIPT = SCRIPT_DIR / "hc_case_store.py"
-if str(SCRIPT_DIR) not in sys.path:
-    sys.path.insert(0, str(SCRIPT_DIR))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = REPO_ROOT / "hitchmesh" / "case_store.py"
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-import hc_case_store  # noqa: E402
+from hitchmesh import case_store as hc_case_store  # noqa: E402
 
 
 class TestHcCaseStore(unittest.TestCase):

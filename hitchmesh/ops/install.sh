@@ -36,9 +36,9 @@ HOOKS_CONFIG="${HC_SESSION_HOOKS_CONFIG:-${HOME}/.gemini/config/hooks.json}"
 HOOKS_DIR="${HC_SESSION_HOOKS_DIR:-${HOME}/.gemini/config/hooks}"
 PI_EXT_DIR="${HC_SESSION_PI_EXT_DIR:-${HOME}/.pi/agent/extensions}"
 
-SRC_CLI="${SCRIPT_DIR}/hc_session.py"
-SRC_AGY_HOOK="${SCRIPT_DIR}/agy-hook.sh"
-SRC_PI_EXT="${SCRIPT_DIR}/pi-hc-session.ts"
+SRC_CLI="${SCRIPT_DIR}/../session.py"
+SRC_AGY_HOOK="${SCRIPT_DIR}/../adapters/agy/hook.sh"
+SRC_PI_EXT="${SCRIPT_DIR}/../adapters/pi/extension.ts"
 
 TARGET_CLI="${BIN_DIR}/hc-session"
 TARGET_AGY_HOOK="${HOOKS_DIR}/hc-session-agy.sh"

@@ -9,7 +9,7 @@ import sqlite3
 import tempfile
 import unittest
 
-import agy_extract as mod
+from hitchmesh.adapters.agy import extract as mod
 
 
 def _create_mock_db(db_path: Path, rows: list[tuple], fts_rows: list[tuple] | None = None) -> None:

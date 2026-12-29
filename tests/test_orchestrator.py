@@ -14,7 +14,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-SCRIPT_PATH = Path(__file__).resolve().parent / "hc-subagent.py"
+SCRIPT_PATH = Path(__file__).resolve().parents[1] / "hitchmesh" / "orchestrator.py"
 
 
 def _load_module():

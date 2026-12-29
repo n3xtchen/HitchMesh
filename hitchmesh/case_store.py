@@ -25,8 +25,8 @@ import time
 from typing import Any
 import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-BUNDLE_SCRIPT = REPO_ROOT / "tools" / "hc-run-bundle" / "hc_run_bundle.py"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+BUNDLE_SCRIPT = REPO_ROOT / "hitchmesh" / "bundle.py"
 
 DEFAULT_CONFIG_PATH = Path("~/.config/hc-case-store/config.json")
 DEFAULT_STATE_DIR = Path("~/.local/share/hc-cases")

@@ -17,12 +17,12 @@ import time
 import unittest
 from pathlib import Path
 
-TOOL_DIR = Path(__file__).resolve().parent
-AGY_HOOK = TOOL_DIR / "agy-hook.sh"
-CLI_SCRIPT = TOOL_DIR / "hc_session.py"
-INSTALL_SH = TOOL_DIR / "install.sh"
-UNINSTALL_SH = TOOL_DIR / "uninstall.sh"
-PI_EXT = TOOL_DIR / "pi-hc-session.ts"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+AGY_HOOK = REPO_ROOT / "hitchmesh" / "adapters" / "agy" / "hook.sh"
+CLI_SCRIPT = REPO_ROOT / "hitchmesh" / "session.py"
+INSTALL_SH = REPO_ROOT / "hitchmesh" / "ops" / "install.sh"
+UNINSTALL_SH = REPO_ROOT / "hitchmesh" / "ops" / "uninstall.sh"
+PI_EXT = REPO_ROOT / "hitchmesh" / "adapters" / "pi" / "extension.ts"
 
 
 def expected_record_file(cache_dir: Path, socket_val: str, terminal_id: str) -> Path:

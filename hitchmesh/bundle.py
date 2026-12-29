@@ -25,10 +25,10 @@ import tempfile
 from typing import Any
 import zipfile
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-HC_SESSION_DIR = REPO_ROOT / "tools" / "hc-session"
-AGY_EXTRACT_SCRIPT = REPO_ROOT / "tools" / "agy-session-extract" / "agy_extract.py"
-PI_EXTRACT_SCRIPT = REPO_ROOT / "tools" / "pi-session-extract" / "pi_extract.py"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+HC_SESSION_DIR = REPO_ROOT / "hitchmesh"
+AGY_EXTRACT_SCRIPT = REPO_ROOT / "hitchmesh" / "adapters" / "agy" / "extract.py"
+PI_EXTRACT_SCRIPT = REPO_ROOT / "hitchmesh" / "adapters" / "pi" / "extract.py"
 
 PROJECT_RUNS_DIRNAME = ".hc-runs"
 TMP_RUNS_ROOT = Path("/tmp") / "hc-runs"
@@ -244,7 +244,7 @@ def query_hc_session(
     if bin_path:
         cmd = [bin_path, "get", terminal_id, "--wait", str(wait_s)]
     else:
-        script = HC_SESSION_DIR / "hc_session.py"
+        script = HC_SESSION_DIR / "session.py"
         if not script.is_file():
             return None, "hc-session command not found"
         cmd = [sys.executable, str(script), "get", terminal_id, "--wait", str(wait_s)]

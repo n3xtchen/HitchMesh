@@ -31,7 +31,7 @@ EOF
 done
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-SRC_CLI="${SCRIPT_DIR}/hc_session.py"
+SRC_CLI="${SCRIPT_DIR}/../session.py"
 
 BIN_DIR="${HC_SESSION_BIN_DIR:-${HOME}/.local/bin}"
 HOOKS_CONFIG="${HC_SESSION_HOOKS_CONFIG:-${HOME}/.gemini/config/hooks.json}"

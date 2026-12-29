@@ -101,9 +101,9 @@ DEFAULT_CONFIG_PATH = Path("~/.config/hc-subagent/config.json")
 DEFAULT_INDEX_PATH = Path("~/.local/state/hc-subagent/index.json")
 KNOWN_CONFIG_KEYS = ("default_cli", "template_candidates", "cli_overrides", "no_space")
 KNOWN_CLI_OVERRIDE_KEYS = ("base_args", "readonly_args")
-SKILL_REPO_ROOT = Path(__file__).resolve().parents[3]
-HC_RUN_BUNDLE_SCRIPT = SKILL_REPO_ROOT / "tools" / "hc-run-bundle" / "hc_run_bundle.py"
-HC_CASE_STORE_SCRIPT = SKILL_REPO_ROOT / "tools" / "hc-case-store" / "hc_case_store.py"
+SKILL_REPO_ROOT = Path(__file__).resolve().parents[1]
+HC_RUN_BUNDLE_SCRIPT = SKILL_REPO_ROOT / "hitchmesh" / "bundle.py"
+HC_CASE_STORE_SCRIPT = SKILL_REPO_ROOT / "hitchmesh" / "case_store.py"
 
 
 def _utc_now_iso() -> str:
