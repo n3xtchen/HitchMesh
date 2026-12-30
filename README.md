@@ -101,3 +101,4 @@ make test    # Python unittest 与 Herdr Mod Node 测试
 - [ADR-0002：命名体系、契约边界与兼容窗口](docs/adr/0002-naming-and-contracts.md)
 - [ADR-0003：基于 herdr-core 托管交互式终端作为唯一编排底座](docs/adr/0003-herdr-core-runtime.md)
 - [ADR-0004：单通道等待与文件元信息、原生终态字段校验](docs/adr/0004-single-channel-wait.md)
+- [ADR-0005：只读 review 经 CLI 结束 Hook 自动落盘与三级兜底](docs/adr/0005-review-hook-auto-dump.md)

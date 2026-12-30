@@ -1,12 +1,14 @@
 ---
 title: HitchMesh 分阶段改造与旧环境迁移手册
-date: 2026-12-29
-status: Active
+date: 2026-12-31
+status: Completed
 related:
   - docs/adr/0001-repo-layout.md
   - docs/adr/0002-naming-and-contracts.md
   - docs/architecture.md
 ---
+
+本仓库重构与当前本机环境切换已完成（5/5 阶段已合入 `main`，`./bin/hm doctor` 0 failed / 0 warning）。本文档保留供其他环境迁移、兼容窗口排障与回滚参考。
 
 本文档规定 HitchMesh 从旧 `hc-*` 目录与契约迁移至 `hitchmesh` / `hm` 体系的 5 阶段实施顺序、自动化本机切换命令（`hm migrate` / `hm doctor`）、旧资产盘点清单与回滚方法。
 
