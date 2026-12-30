@@ -5,10 +5,12 @@ status: Active
 related:
   - docs/adr/0001-repo-layout.md
   - docs/adr/0002-naming-and-contracts.md
+  - docs/adr/0003-herdr-core-runtime.md
+  - docs/adr/0004-single-channel-wait.md
   - docs/migration-from-hc.md
 ---
 
-本文档描述 HitchMesh 重构后的目标架构（对应 [ADR-0001](adr/0001-repo-layout.md) 与 [ADR-0002](adr/0002-naming-and-contracts.md)），覆盖组件分层、命令路由、数据流、Adapter 扩展协议、XDG 路径规范与构建校验入口。
+本文档描述 HitchMesh 重构后的目标架构（对应 [ADR-0001](adr/0001-repo-layout.md)、[ADR-0002](adr/0002-naming-and-contracts.md)、[ADR-0003](adr/0003-herdr-core-runtime.md) 与 [ADR-0004](adr/0004-single-channel-wait.md)），覆盖组件分层、命令路由、数据流、Adapter 扩展协议、XDG 路径规范与构建校验入口。
 
 ## 1. 系统分层与依赖方向
 

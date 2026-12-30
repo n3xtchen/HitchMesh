@@ -99,3 +99,5 @@ make test    # Python unittest 与 Herdr Mod Node 测试
 - [分阶段改造与旧环境迁移手册](docs/migration-from-hc.md)
 - [ADR-0001：仓库目录重设计与包化架构](docs/adr/0001-repo-layout.md)
 - [ADR-0002：命名体系、契约边界与兼容窗口](docs/adr/0002-naming-and-contracts.md)
+- [ADR-0003：基于 herdr-core 托管交互式终端作为唯一编排底座](docs/adr/0003-herdr-core-runtime.md)
+- [ADR-0004：单通道等待与文件元信息、原生终态字段校验](docs/adr/0004-single-channel-wait.md)
