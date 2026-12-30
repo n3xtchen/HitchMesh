@@ -229,6 +229,7 @@ hm prune --older-than 7
 - **校验 `first_message.sent`**：带首条任务启动时若 `first_message.sent` 为 `false`，先用 `hm term read <target>` 检查信任/权限弹窗并处理，不要盲目重发。
 - **`blocked (auth)` 启动去抖**：`hm wait` 默认提供 `--auth-grace 15`（`0` 关闭）过滤启动瞬态 OAuth/auth 握手阻塞；超期或 `permission`/`question` 等真实弹窗会立即非 0 失败并透传详情。
 - **严禁 `coord` 用 `hm term keys` 放行弹窗**：若 L2 触发写文件或越权命令弹窗，`coord` 必须暂停并先 `hm term read` 诊断后升级 L0，绝不能代为按确认键。
+- **只读 `review` 减噪**：只读 `review` 严禁直接调用 `hc` / `hm` 探测环境；若 `coord` 或 `dev-r<N>.md` 已提供宿主机完整验证输出，`review` 优先审查源码与测试断言质量，仅在怀疑假绿或覆盖缺口时定向复跑测试。
 - **只读 `review` 采集行数**：采集完整评审报告时使用 `--read-lines 700`（建议范围 `600`–`800`），避免行数过小截断长报告；校验失败不会写坏目标文件。
 - **生命周期状态不等于验收通过**：`idle` / `done` 仅代表轮次静默；L1/L0 必须以元信息、原生终态字段、`git diff` 与实际命令输出为准（不依赖人工 HTML 尾标）。
 - **可选可视化看板**：若使用 `herdr-app` 桌面端，可通过仓库内的 [hitchmesh-handoff Mod](../../mods/hitchmesh-handoff/README.md) 实时观测流程图、评审结论与交接文档。

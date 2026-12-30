@@ -14,6 +14,7 @@
 ## 边界与禁止项
 
 - 严格只读：禁止修改任何文件，禁止执行任何 Git 写操作（`git commit`、`git push`、`git reset`、`git checkout`、`git worktree add` 等）。
+- 禁止调用 `hc` / `hm` 探测环境；若评审涉及外部工具或运行环境事实（如 `hc run --help`、`hc templates --json` 等），应由派发方提前采集并写入本指令。
 - 禁止拉起嵌套子代理。
 
 ## 评审范围
@@ -24,6 +25,7 @@
 
 ## 验收与输出要求
 
+- 验证复核原则：若派发上下文已提供宿主机完整验证命令与原始输出，优先核查源码、`git diff` 与测试断言质量（识别假绿与覆盖缺口），不要无必要地在只读护栏下重复全量跑测；仅在怀疑假绿或覆盖缺口时再定向复跑验证命令。
 - 问题按严重级别分级输出：`P0`（阻断合并/上线）、`P1`（主要缺陷，必须修复）、`P2`（次要改进/建议）。
 - 每条问题必须给出：文件路径、符号名与位置、根因、具体修改建议。
 - 明确结论：是否存在 `P0` 或 `P1` 阻断项（`PASS` 或 `CHANGES_REQUESTED`），不引入任何人工 HTML 尾标。
@@ -96,6 +98,7 @@
     - 校验通过后读取 `<run_dir>/dev-r<N>.md` 确认改动文件、验收命令与实际输出符合 `task.md`；若发现本地环境差异，将实测通过命令透传给后续轮次与 `review`。
 3. **派发或唤醒 `review`**：
     - 确认 `dev` 已停稳且没有在运行命令后，再唤醒 `review`。
+    - 派发前将宿主机已完成的验证命令、完整输出摘要以及评审所需的环境事实（如 CLI 帮助信息、模板列表等）前置写入 `<run_dir>/review-prompt-r<N>.md`，避免只读 `review` 重复全量跑测或直接调用 `hc` / `hm` 探测环境。
     - 第 1 轮：准备 `<run_dir>/review-prompt-r1.md`，使用 `hm` 启动只读 `review`：
       `hm spawn --role review --task <task-id> --cwd <workdir> --prompt-file <run_dir>/review-prompt-r1.md <可选 review CLI/模型覆写>`
     - 第 N > 1 轮（落盘 + 复用活终端）：先将本轮复审指令写入 `<run_dir>/review-prompt-r<N>.md`，再向活 `review` 终端发送简短触发消息；仅当上轮触发大幅返工或需要异构模型二审时，才新开干净评审终端（可指定新 `--name` 与新模型）。
@@ -165,12 +168,13 @@ Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md
 ## 边界与禁止项
 
 - 严格只读：禁止创建、编辑或删除仓库文件；禁止执行 `git commit`、`git push`、`git worktree add` 等 Git 写操作。
+- 禁止调用 `hc` / `hm` 探测环境；涉及环境或工具能力事实时，直接以 `<run_dir>/review-prompt-r1.md` 中 `coord` 前置采集的上下文为准。
 - 禁止拉起任何嵌套子代理。
 
 ## 第 1 轮评审要求
 
 1. 在 `<workdir>` 核查实际改动（`git status --short`、`git diff` 及新增未跟踪文件），不能仅凭 `dev-r1.md` 口述判断。
-2. 逐项核对改动是否越界、逻辑是否正确、跨特性状态交互是否残留、读写/导入导出格式是否对称、测试断言是否真实覆盖负向与回查分支（识别假绿测试），并独立复跑验证命令。
+2. 逐项核对改动是否越界、逻辑是否正确、跨特性状态交互是否残留、读写/导入导出格式是否对称、测试断言是否真实覆盖负向与回查分支（识别假绿测试）。当 `dev-r1.md` 或 `review-prompt-r1.md` 已附带宿主机完整验证命令与原始输出时，优先审查源码与测试断言质量，不要无必要地在只读护栏下重复全量跑测；仅在怀疑假绿或存在覆盖缺口时再定向复跑对应测试。
 3. 生成按 `P0`（阻断）/ `P1`（主要）/ `P2`（次要）分级、包含明确结论（`PASS` 或 `CHANGES_REQUESTED`）的结构化 Markdown 评审报告（不引入人工 HTML 尾标）：
     - **ADR-002 + ADR-004 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<run_dir>/review-r1.md`（避免触发权限弹窗）；直接在终端输出完整评审报告。
 4. 输出完整报告后直接结束本轮对话进入 `idle` 待命（**不要调用 `hm term send`**，也勿退出进程；由 `coord` 通过 `hm wait --capture-review --read-lines 700` 采集并代写 `review-r1.md`）。
@@ -181,7 +185,7 @@ Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md
 第 N（`N > 1`）轮由 `coord` 先将本轮复审要求写入 `<run_dir>/review-prompt-r<N>.md`，再通过 `hm term send` 触发活 `review` 终端：
 
 ```text
-Round N re-review: Read <run_dir>/review-prompt-r<N>.md and <run_dir>/dev-r<N>.md, inspect the current workspace diff/files against <run_dir>/review-r<N-1>.md, and verify each previous P0/P1 finding plus test evidence. Under strict read-only mode (--mode plan / --exclude-tools edit,write / --sandbox read-only), do NOT call file-write tools—print the full structured Markdown review report with an explicit PASS or CHANGES_REQUESTED verdict directly in the terminal (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hm term send.
+Round N re-review: Read <run_dir>/review-prompt-r<N>.md and <run_dir>/dev-r<N>.md, inspect the current workspace diff/files against <run_dir>/review-r<N-1>.md, and verify each previous P0/P1 finding plus test evidence. Rely on host verification outputs already captured in dev-r<N>.md / review-prompt-r<N>.md and focus on code diff and test assertion quality—only re-run targeted tests if you suspect false-green results or coverage gaps. Never call hc or hm to probe the environment. Under strict read-only mode (--mode plan / --exclude-tools edit,write / --sandbox read-only), do NOT call file-write tools—print the full structured Markdown review report with an explicit PASS or CHANGES_REQUESTED verdict directly in the terminal (no artificial HTML end marker), then finish your turn and stay idle. Do NOT call hm term send.
 ```
 
 ## 3. 标准交接产物格式
