@@ -318,6 +318,74 @@ class TestPiExtract(unittest.TestCase):
             self.assertNotIn(str(Path.home()), dialogue_text)
             self.assertIn("~/a.py", dialogue_text)
 
+    def test_extract_last_assistant_text_scopes_to_latest_turn(self) -> None:
+        sid = "99999999-aaaa-bbbb-cccc-000000000009"
+        jsonl = _write_session_file(
+            self.pi_dir,
+            sid,
+            "/Users/alice/work/repo",
+            entries=[
+                {"type": "message", "id": "u1", "message": {"role": "user", "content": "R1"}},
+                {
+                    "type": "message",
+                    "id": "a1",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "R1 reply"}]},
+                },
+                {"type": "message", "id": "u2", "message": {"role": "user", "content": "R2"}},
+                {
+                    "type": "message",
+                    "id": "a2",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "checking"},
+                            {"type": "text", "text": "# Review Report - Round 2\n- verdict: `PASS`"},
+                        ],
+                    },
+                },
+            ],
+        )
+        self.assertEqual(
+            mod.extract_last_assistant_text_from_jsonl(jsonl),
+            "# Review Report - Round 2\n- verdict: `PASS`",
+        )
+        self.assertEqual(
+            mod.extract_last_assistant_text(sid, pi_dir=self.pi_dir),
+            "# Review Report - Round 2\n- verdict: `PASS`",
+        )
+
+        # Stale session JSONL (mtime <= min_mtime) must be rejected.
+        import os
+        os.utime(jsonl, (1000.0, 1000.0))
+        self.assertIsNone(mod.extract_last_assistant_text(sid, pi_dir=self.pi_dir, min_mtime=1500.0))
+        self.assertEqual(
+            mod.extract_last_assistant_text(sid, pi_dir=self.pi_dir, min_mtime=500.0),
+            "# Review Report - Round 2\n- verdict: `PASS`",
+        )
+
+        # Latest turn without assistant text returns None (no R1 leak)
+        sid_empty = "88888888-aaaa-bbbb-cccc-000000000008"
+        _write_session_file(
+            self.pi_dir,
+            sid_empty,
+            "/Users/alice/work/repo",
+            entries=[
+                {"type": "message", "id": "u1", "message": {"role": "user", "content": "R1"}},
+                {
+                    "type": "message",
+                    "id": "a1",
+                    "message": {"role": "assistant", "content": "R1 reply"},
+                },
+                {"type": "message", "id": "u2", "message": {"role": "user", "content": "R2"}},
+                {
+                    "type": "message",
+                    "id": "a2",
+                    "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "only thought"}]},
+                },
+            ],
+        )
+        self.assertIsNone(mod.extract_last_assistant_text(sid_empty, pi_dir=self.pi_dir))
+
 
 if __name__ == "__main__":
     unittest.main()

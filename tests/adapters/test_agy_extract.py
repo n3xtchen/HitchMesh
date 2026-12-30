@@ -562,6 +562,91 @@ class TestAgyExtract(unittest.TestCase):
             ],
         )
 
+    def test_extract_last_assistant_text_multi_turn_and_full_preference(self) -> None:
+        cid = "55555555-aaaa-bbbb-cccc-000000000005"
+        logs_dir = self.gemini / "antigravity-cli" / "brain" / cid / ".system_generated" / "logs"
+        logs_dir.mkdir(parents=True)
+
+        compact = logs_dir / "transcript.jsonl"
+        full = logs_dir / "transcript_full.jsonl"
+        compact.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "R1 compact"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "R1 full"}),
+                    json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "R2"}),
+                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": ""}),
+                    json.dumps(
+                        {
+                            "step_index": 4,
+                            "type": "PLANNER_RESPONSE",
+                            "content": "# Review Report - Round 2\n- verdict: `PASS`",
+                        }
+                    ),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        # Prefer transcript_full.jsonl even when given compact transcript.jsonl path
+        self.assertEqual(
+            mod.extract_last_assistant_text_from_jsonl(compact),
+            "# Review Report - Round 2\n- verdict: `PASS`",
+        )
+        self.assertEqual(
+            mod.extract_last_assistant_text(cid, gemini_dir=self.gemini),
+            "# Review Report - Round 2\n- verdict: `PASS`",
+        )
+
+        # Latest turn with no assistant text in transcript_full.jsonl must return None
+        # even when older compact transcript.jsonl still contains R1 assistant text.
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "R1 full"}),
+                    json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "R2"}),
+                    json.dumps({"step_index": 3, "type": "ERROR_MESSAGE", "content": "boom"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assertIsNone(mod.extract_last_assistant_text_from_jsonl(compact))
+        self.assertIsNone(mod.extract_last_assistant_text(cid, gemini_dir=self.gemini))
+
+        # Stale transcript (mtime <= min_mtime) must be rejected.
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "R1 stale"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        import os
+        os.utime(full, (1000.0, 1000.0))
+        os.utime(compact, (1000.0, 1000.0))
+        self.assertIsNone(
+            mod.extract_last_assistant_text(cid, gemini_dir=self.gemini, min_mtime=1500.0)
+        )
+        self.assertEqual(
+            mod.extract_last_assistant_text(cid, gemini_dir=self.gemini, min_mtime=500.0),
+            "R1 stale",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

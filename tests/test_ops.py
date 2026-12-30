@@ -86,6 +86,9 @@ class TestOps(unittest.TestCase):
         self.assertTrue(pi_ext.is_file())
         hooks_data = json.loads(hooks_cfg.read_text(encoding="utf-8"))
         self.assertIn("hitchmesh-session", hooks_data)
+        self.assertIn("SessionStart", hooks_data["hitchmesh-session"])
+        self.assertIn("PreInvocation", hooks_data["hitchmesh-session"])
+        self.assertIn("Stop", hooks_data["hitchmesh-session"])
 
         mod_link = self.home / ".config" / "herdr-app" / "mods" / "hitchmesh-handoff"
         skill_hm = self.home / ".agents" / "skills" / "hitchmesh"
@@ -426,3 +429,26 @@ class TestOps(unittest.TestCase):
             with self.assertRaises(migrate.MigrateError):
                 migrate.run_migrate(from_hc=True, dry_run=False, out=lambda _s: None)
         self.assertFalse(migrate.backups_root().exists())
+
+    def test_doctor_flags_missing_stop_hook_event(self) -> None:
+        install.run_install(out=lambda _s: None)
+        hooks_cfg = self.home / ".gemini" / "config" / "hooks.json"
+        data = json.loads(hooks_cfg.read_text(encoding="utf-8"))
+        data["hitchmesh-session"].pop("Stop", None)
+        hooks_cfg.write_text(json.dumps(data), encoding="utf-8")
+
+        fake_bin, fake_hc = self._make_fake_hc("[]")
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.home / '.local' / 'bin'}:{fake_bin}",
+                "HC_BIN": str(fake_hc),
+            },
+        ):
+            buf = io.StringIO()
+            rc = doctor.run_doctor(as_json=True, stream=buf)
+        self.assertEqual(rc, 1)
+        payload = json.loads(buf.getvalue())
+        by_name = {c["name"]: c for c in payload["checks"]}
+        self.assertEqual(by_name["hooks.json:group"]["status"], "fail")
+        self.assertIn("Stop", by_name["hooks.json:group"]["detail"])

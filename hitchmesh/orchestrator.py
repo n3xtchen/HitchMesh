@@ -34,7 +34,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from . import bundle, case_store, compat, config, paths
+from . import bundle, case_store, compat, config, paths, session
+from .adapters.agy import extract as agy_extract
+from .adapters.pi import extract as pi_extract
 
 SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
 SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
@@ -79,6 +81,7 @@ DEFAULT_MIN_BYTES = 100
 DEFAULT_READ_LINES = 700
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 ROUND_ARTIFACT_RE = re.compile(r"^(dev|review)-r(\d+)\.md$")
+REVIEW_PROMPT_FILENAME_RE = re.compile(r"^review-prompt-r(\d+)\.md$")
 REVIEW_REPORT_HEADING_RE = re.compile(
     r"^[ \t]*(?:#{1,3}[ \t]+)?(?:Review Report|评审报告|独立评审|Code Review)\b.*$",
     re.IGNORECASE | re.MULTILINE,
@@ -866,22 +869,78 @@ def detect_caller_cli_and_model(
     return cli, model
 
 
-def list_hc_templates() -> Tuple[List[str], Optional[str]]:
-    """Query `hc templates --json` and return template names plus optional warning."""
+def list_hc_template_specs() -> Tuple[Dict[str, str], Optional[str]]:
+    """Query `hc templates --json` and return `{name: command}` plus optional warning."""
     try:
         data = run_json_cmd(["hc", "templates", "--json"])
     except LauncherError as exc:
-        return [], exc.message
+        return {}, exc.message
 
     items = data.get("templates") if isinstance(data, dict) else data
-    names: List[str] = []
+    specs: Dict[str, str] = {}
     if isinstance(items, list):
         for item in items:
             if isinstance(item, str):
-                names.append(item)
+                specs[item] = ""
             elif isinstance(item, dict) and item.get("name"):
-                names.append(str(item["name"]))
-    return names, None
+                cmd = item.get("command")
+                specs[str(item["name"])] = str(cmd) if isinstance(cmd, str) else ""
+    return specs, None
+
+
+def list_hc_templates() -> Tuple[List[str], Optional[str]]:
+    """Query `hc templates --json` and return template names plus optional warning."""
+    specs, warn = list_hc_template_specs()
+    return list(specs.keys()), warn
+
+
+_SHELL_CONTROL_TOKENS = {";", "&&", "||", "|", ">", ">>", "<", "&"}
+
+
+def _expand_template_command_for_review(
+    command_str: str,
+    prompt_text: str,
+    prompt_file: Optional[str],
+) -> Optional[List[str]]:
+    """Expand a simple hc template command string into direct CLI argv with prompt args.
+
+    Returns None when the command is empty, contains shell control constructs, or
+    does not invoke a supported CLI.
+    """
+    raw = (command_str or "").strip()
+    if not raw or "\n" in raw or "`" in raw or "$(" in raw:
+        return None
+    try:
+        tokens = shlex.split(raw)
+    except ValueError:
+        return None
+    if not tokens:
+        return None
+    if any(tok in _SHELL_CONTROL_TOKENS for tok in tokens):
+        return None
+    cli = normalize_cli_name(tokens[0])
+    if cli not in SUPPORTED_CLIS:
+        return None
+
+    expanded = list(tokens)
+    if cli == "agy":
+        expanded.extend(["-i", prompt_text])
+        return expanded
+    if cli == "pi":
+        expanded.append("--")
+        if prompt_file:
+            expanded.append(f"@{prompt_file}")
+            expanded.append(
+                prompt_text
+                if prompt_text != f"Read and execute all instructions in {prompt_file}"
+                else "Follow the instructions in the attached file."
+            )
+        else:
+            expanded.append(prompt_text)
+        return expanded
+    # claude / codex
+    expanded.append(prompt_text)
+    return expanded
 
 
 def match_template(
@@ -1218,6 +1277,94 @@ def cmd_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def _is_internal_pointer_file(name: str) -> bool:
+    return name == ".review-target" or name.startswith(".review-target.")
+
+
+def validate_review_target_name(name: str) -> bool:
+    """Validate that a review target pointer is a safe direct filename inside run_dir."""
+    if not name or name in (".", ".."):
+        return False
+    if "/" in name or "\\" in name or "\x00" in name:
+        return False
+    return os.path.basename(name) == name
+
+
+def write_review_target_pointer(
+    run_dir: Path,
+    terminal_id: str,
+    target_name: str,
+) -> Optional[Path]:
+    """Best-effort atomic write of `<run_dir>/.review-target.<safe_terminal_id>`."""
+    tid = terminal_id.strip()
+    if not tid or not run_dir.is_dir() or not validate_review_target_name(target_name):
+        return None
+    safe_tid = re.sub(r"[^A-Za-z0-9._-]", "_", tid)
+    pointer_path = run_dir / f".review-target.{safe_tid}"
+    try:
+        _atomic_write_text(pointer_path, target_name)
+    except OSError:
+        return None
+    return pointer_path
+
+
+def clear_review_target_pointer(
+    run_dir: Path,
+    terminal_id: str,
+    expected_target: str,
+) -> bool:
+    """Best-effort removal of `<run_dir>/.review-target.<safe_tid>` if it still points to expected_target."""
+    tid = terminal_id.strip()
+    if not tid or not run_dir.is_dir():
+        return False
+    safe_tid = re.sub(r"[^A-Za-z0-9._-]", "_", tid)
+    pointer_path = run_dir / f".review-target.{safe_tid}"
+    try:
+        if pointer_path.is_symlink() or not pointer_path.is_file():
+            return False
+        current = pointer_path.read_text(encoding="utf-8").strip()
+        if current != expected_target:
+            return False
+        pointer_path.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _hc_run_supports_env() -> bool:
+    """Probe whether `hc run` accepts `--env` flags."""
+    try:
+        proc = run_cmd(["hc", "run", "--help"], check=False)
+    except LauncherError:
+        return False
+    if proc.returncode != 0:
+        return False
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return bool(re.search(r"(?:^|[\s\[,])--env(?:\s|=|,|\]|$)", combined, re.MULTILINE))
+
+
+def _resolve_spawn_review_run_dir(
+    args: argparse.Namespace,
+    cwd: str,
+) -> Optional[Path]:
+    """Resolve existing runtime dir for `--role review` env injection."""
+    if args.role != "review":
+        return None
+    explicit_run_dir = getattr(args, "run_dir", None)
+    if args.task:
+        cand, _, _ = resolve_existing_task_dir(
+            args.task,
+            workdir=cwd,
+            explicit_run_dir=explicit_run_dir,
+        )
+        return cand if cand.is_dir() else None
+    raw_dir = explicit_run_dir or compat.get_env("HM_RUN_DIR", warn=False)
+    if raw_dir and str(raw_dir).strip():
+        cand = Path(str(raw_dir).strip()).expanduser().resolve()
+        return cand if cand.is_dir() else None
+    return None
+
+
 def cmd_spawn(args: argparse.Namespace) -> int:
     if args.task:
         validate_task_id(args.task)
@@ -1338,29 +1485,99 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     if args.no_notify:
         hc_cmd.append("--no-notify")
 
+    review_run_dir = _resolve_spawn_review_run_dir(args, cwd)
+    review_env: Dict[str, str] = {}
+    spawn_argv = list(worker_argv)
+    if args.role == "review" and review_run_dir is not None:
+        review_env = {
+            "HM_ROLE": "review",
+            "HM_RUN_DIR": str(review_run_dir),
+        }
+        if _hc_run_supports_env():
+            hc_cmd.extend(["--env", f"HM_ROLE={review_env['HM_ROLE']}"])
+            hc_cmd.extend(["--env", f"HM_RUN_DIR={review_env['HM_RUN_DIR']}"])
+        elif template_name:
+            tmpl_specs, _ = list_hc_template_specs()
+            expanded_tmpl = _expand_template_command_for_review(
+                tmpl_specs.get(template_name, ""),
+                prompt_text=prompt_text,
+                prompt_file=prompt_file,
+            )
+            if expanded_tmpl is not None:
+                spawn_argv = [
+                    "env",
+                    f"HM_ROLE={review_env['HM_ROLE']}",
+                    f"HM_RUN_DIR={review_env['HM_RUN_DIR']}",
+                    *expanded_tmpl,
+                ]
+            elif not args.template:
+                # Auto-matched template has an opaque command; fall back to direct CLI build so env injection succeeds.
+                fb_cli, fb_model = detect_caller_cli_and_model(
+                    caller_info,
+                    fallback=True,
+                    config_default_cli=config.get("default_cli"),
+                )
+                fb_resolved_model = (
+                    fb_model if (not args.no_inherit_model and fb_model) else None
+                )
+                cli_overrides = config.get("cli_overrides") or {}
+                fb_argv = build_cli_command(
+                    cli=fb_cli,
+                    role=args.role,
+                    model=fb_resolved_model,
+                    effort=args.effort,
+                    thinking=args.thinking,
+                    provider=args.provider,
+                    mode=args.mode,
+                    prompt_text=prompt_text,
+                    prompt_file=prompt_file,
+                    no_session=args.no_session,
+                    cli_override=cli_overrides.get(fb_cli),
+                    extra_args=extra_args,
+                )
+                resolved_cli = fb_cli
+                resolved_model = fb_resolved_model
+                spawn_argv = [
+                    "env",
+                    f"HM_ROLE={review_env['HM_ROLE']}",
+                    f"HM_RUN_DIR={review_env['HM_RUN_DIR']}",
+                    *fb_argv,
+                ]
+            else:
+                eprint(
+                    f"warning: hc run does not support --env and template '{template_name}' "
+                    f"command cannot be expanded; cannot inject HM_ROLE/HM_RUN_DIR; "
+                    f"hm wait fallback will be used"
+                )
+                review_env = {}
+        else:
+            spawn_argv = [
+                "env",
+                f"HM_ROLE={review_env['HM_ROLE']}",
+                f"HM_RUN_DIR={review_env['HM_RUN_DIR']}",
+                *worker_argv,
+            ]
+
     hc_cmd.append("--")
-    hc_cmd.extend(worker_argv)
+    hc_cmd.extend(spawn_argv)
 
     if args.dry_run:
         if args.json:
-            print(
-                json.dumps(
-                    {
-                        "dry_run": True,
-                        "name": name,
-                        "role": args.role,
-                        "task": args.task,
-                        "cwd": cwd,
-                        "cli": resolved_cli,
-                        "model": resolved_model,
-                        "labels": labels,
-                        "command": hc_cmd,
-                        "shell_command": shlex.join(hc_cmd),
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                )
-            )
+            dry_payload: Dict[str, Any] = {
+                "dry_run": True,
+                "name": name,
+                "role": args.role,
+                "task": args.task,
+                "cwd": cwd,
+                "cli": resolved_cli,
+                "model": resolved_model,
+                "labels": labels,
+                "command": hc_cmd,
+                "shell_command": shlex.join(hc_cmd),
+            }
+            if review_env:
+                dry_payload["env"] = review_env
+            print(json.dumps(dry_payload, ensure_ascii=False, indent=2))
         else:
             print(shlex.join(hc_cmd))
         return 0
@@ -1370,10 +1587,20 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     detail = get_caller_info(address) or run_data
     first_msg = detail.get("first_message") or run_data.get("first_message")
 
+    if args.role == "review" and review_run_dir is not None and prompt_file:
+        pm = REVIEW_PROMPT_FILENAME_RE.match(Path(prompt_file).name)
+        if pm:
+            write_review_target_pointer(
+                review_run_dir,
+                address,
+                f"review-r{pm.group(1)}.md",
+            )
+
     if args.task:
         run_dir_for_hook, scope_for_hook, repo_root_for_hook = resolve_existing_task_dir(
             args.task,
             workdir=cwd,
+            explicit_run_dir=getattr(args, "run_dir", None),
         )
         spawned_at = _utc_now_iso()
         if run_dir_for_hook.is_dir():
@@ -1424,6 +1651,8 @@ def cmd_spawn(args: argparse.Namespace) -> int:
         "state": detail.get("state") or run_data.get("state"),
         "first_message": first_msg,
     }
+    if review_env:
+        result["env"] = review_env
 
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -1502,7 +1731,11 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
 def list_task_artifacts(run_dir: Path) -> List[str]:
     if not run_dir.is_dir():
         return []
-    return sorted(p.name for p in run_dir.iterdir() if p.is_file())
+    return sorted(
+        p.name
+        for p in run_dir.iterdir()
+        if p.is_file() and not _is_internal_pointer_file(p.name)
+    )
 
 
 def check_artifact_warnings(artifacts: List[str]) -> List[str]:
@@ -1830,7 +2063,11 @@ def scan_run_entries(
                 except OSError:
                     created_dt = now
             age_days = max(0.0, (now - created_dt).total_seconds() / 86400.0)
-            artifacts = sorted(p.name for p in child.iterdir() if p.is_file())
+            artifacts = sorted(
+                p.name
+                for p in child.iterdir()
+                if p.is_file() and not _is_internal_pointer_file(p.name)
+            )
 
             if hc_counts is None:
                 live_count: Optional[int] = None
@@ -2222,6 +2459,24 @@ def _extract_expected_round(artifact_path: Optional[Path]) -> Optional[int]:
     return int(m.group(2))
 
 
+def _check_review_round_heading(
+    extracted: str, expected_round: Optional[int]
+) -> Optional[str]:
+    """Verify extracted review report heading does not contradict expected_round."""
+    if expected_round is not None and extracted:
+        first_line = extracted.split("\n", 1)[0]
+        if REVIEW_REPORT_HEADING_RE.match(first_line):
+            rm = REVIEW_ROUND_RE.search(first_line)
+            if rm:
+                found_round = int(rm.group(1) or rm.group(2))
+                if found_round != expected_round:
+                    return (
+                        f"extracted review report heading indicates Round {found_round}, "
+                        f"expected Round {expected_round}"
+                    )
+    return None
+
+
 def _extract_review_report(
     raw_output: str, expected_round: Optional[int] = None
 ) -> Tuple[str, Optional[str]]:
@@ -2255,18 +2510,90 @@ def _extract_review_report(
         else:
             extracted = cleaned.strip()
 
-    if expected_round is not None and extracted:
-        first_line = extracted.split("\n", 1)[0]
-        if REVIEW_REPORT_HEADING_RE.match(first_line):
-            rm = REVIEW_ROUND_RE.search(first_line)
-            if rm:
-                found_round = int(rm.group(1) or rm.group(2))
-                if found_round != expected_round:
-                    return (
-                        "",
-                        f"extracted review report heading indicates Round {found_round}, expected Round {expected_round}",
-                    )
+    round_err = _check_review_round_heading(extracted, expected_round)
+    if round_err:
+        return "", round_err
     return extracted, None
+
+
+def _capture_review_from_session_transcript(
+    addr: str,
+    expected_round: Optional[int],
+    min_bytes: int,
+    profile: str,
+    since_ts: float = 0.0,
+) -> Tuple[Optional[str], Dict[str, Any]]:
+    """Priority-2 fallback: extract last assistant Markdown reply via session transcript."""
+    meta: Dict[str, Any] = {
+        "session_transcript_attempted": True,
+        "session_transcript_ok": False,
+    }
+    try:
+        record, rec_err = session.validate_record(addr, session.resolve_socket())
+    except Exception as exc:
+        meta["session_transcript_error"] = f"session lookup failed: {exc}"
+        return None, meta
+
+    if record is None:
+        meta["session_transcript_error"] = rec_err or f"no session record for terminal {addr}"
+        return None, meta
+
+    agent = str(record.get("agent") or "").strip().lower()
+    session_id = str(record.get("session_id") or "").strip()
+    meta["session_agent"] = agent
+    meta["session_id"] = session_id
+
+    if not session_id:
+        meta["session_transcript_error"] = "session record missing session_id"
+        return None, meta
+
+    min_mtime = since_ts if since_ts > 0.0 else None
+    text: Optional[str] = None
+    try:
+        if agent == "agy":
+            text = agy_extract.extract_last_assistant_text(
+                session_id, min_mtime=min_mtime
+            )
+        elif agent == "pi":
+            text = pi_extract.extract_last_assistant_text(
+                session_id, min_mtime=min_mtime
+            )
+        else:
+            meta["session_transcript_error"] = f"unsupported session agent: {agent or 'unknown'}"
+            return None, meta
+    except Exception as exc:
+        meta["session_transcript_error"] = f"transcript extract error: {exc}"
+        return None, meta
+
+    if not text or not text.strip():
+        meta["session_transcript_error"] = "no assistant text found in session transcript"
+        return None, meta
+
+    cleaned = text.strip()
+    round_err = _check_review_round_heading(cleaned, expected_round)
+    size_bytes = len(cleaned.encode("utf-8"))
+    size_ok = size_bytes >= min_bytes
+    profile_ok, profile_issues = (
+        (False, [round_err])
+        if round_err
+        else validate_artifact_content(cleaned, profile)
+    )
+    if not size_ok or not profile_ok:
+        problems: List[str] = []
+        if not size_ok:
+            problems.append(
+                f"transcript output too small: {size_bytes} bytes < min_bytes {min_bytes}"
+            )
+        problems.extend(profile_issues)
+        meta["session_transcript_error"] = "; ".join(problems)
+        return None, meta
+
+    meta["session_transcript_ok"] = True
+    meta["size_bytes"] = size_bytes
+    meta["size_ok"] = True
+    meta["profile_ok"] = True
+    meta["profile_issues"] = []
+    return cleaned, meta
 
 
 def _atomic_write_text(target: Path, content: str) -> None:
@@ -2525,6 +2852,10 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
     wait_started_wall = time.time()
     addr, terminal_info, run_dir, resolved_role = _resolve_wait_target(args)
+    canonical_tid = (
+        str(terminal_info.get("address") or terminal_info.get("id") or addr).strip()
+        or addr
+    )
 
     artifact_path: Optional[Path] = None
     if args.expect:
@@ -2544,6 +2875,24 @@ def cmd_wait(args: argparse.Namespace) -> int:
         wait_started_ts=wait_started_wall,
         terminal_detail=terminal_info,
     )
+
+    is_review_wait = bool(
+        args.capture_review or profile == "review" or resolved_role == "review"
+    )
+    pointer_dir: Optional[Path] = None
+    if run_dir is not None and run_dir.is_dir():
+        pointer_dir = run_dir
+    elif artifact_path is not None and artifact_path.parent.is_dir():
+        pointer_dir = artifact_path.parent
+
+    if (
+        is_review_wait
+        and pointer_dir is not None
+        and artifact_path is not None
+        and artifact_path.parent.resolve() == pointer_dir.resolve()
+        and validate_review_target_name(artifact_path.name)
+    ):
+        write_review_target_pointer(pointer_dir, canonical_tid, artifact_path.name)
 
     result: Dict[str, Any] = {
         "ok": False,
@@ -2725,12 +3074,38 @@ def cmd_wait(args: argparse.Namespace) -> int:
     # Terminal is live and idle/done. Now validate artifact or capture read-only review output.
     if artifact_path is None:
         if args.capture_review:
+            st_text, st_meta = _capture_review_from_session_transcript(
+                addr=canonical_tid,
+                expected_round=expected_round,
+                min_bytes=args.min_bytes,
+                profile=profile,
+                since_ts=since_ts,
+            )
+            if st_text is not None:
+                result["checks"] = {
+                    **st_meta,
+                    "capture_attempted": True,
+                    "capture_source": "session_transcript",
+                    "min_bytes": args.min_bytes,
+                    "profile": profile,
+                }
+                result["captured"] = True
+                result["ok"] = True
+                result["reason"] = "ok_captured"
+                return _emit_wait_result(result, args.json)
+
             read_proc = run_cmd(
                 ["hc", "read", addr, "--lines", str(args.read_lines)], check=False
             )
             if read_proc.returncode != 0:
                 detail = read_proc.stderr.strip() or read_proc.stdout.strip()
                 result["reason"] = "capture_read_failed"
+                result["checks"] = {
+                    **st_meta,
+                    "capture_attempted": True,
+                    "capture_source": "terminal_read",
+                    "read_lines": args.read_lines,
+                }
                 result["diagnostic"] = (
                     f"hc read {addr} --lines {args.read_lines} failed: {detail}"
                 )
@@ -2745,7 +3120,9 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 else validate_artifact_content(extracted, profile)
             )
             checks = {
+                **st_meta,
                 "capture_attempted": True,
+                "capture_source": "terminal_read",
                 "read_lines": args.read_lines,
                 "size_bytes": size_bytes,
                 "min_bytes": args.min_bytes,
@@ -2777,7 +3154,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         result["reason"] = "ok"
         return _emit_wait_result(result, args.json)
 
-    # First check if target artifact already exists on disk and is fresh & valid (never overwrite valid file)
+    # Priority 1: check if target artifact already exists on disk and is fresh & valid (never overwrite valid file)
     disk_ok, disk_checks, disk_errors = _evaluate_existing_artifact(
         artifact_path=artifact_path,
         min_bytes=args.min_bytes,
@@ -2785,6 +3162,10 @@ def cmd_wait(args: argparse.Namespace) -> int:
         profile=profile,
     )
     if disk_ok:
+        if args.capture_review or profile == "review":
+            disk_checks["capture_source"] = "disk"
+        if is_review_wait and pointer_dir is not None:
+            clear_review_target_pointer(pointer_dir, canonical_tid, artifact_path.name)
         if profile == "final":
             task_for_index = args.task
             if not task_for_index and artifact_path is not None:
@@ -2806,13 +3187,48 @@ def cmd_wait(args: argparse.Namespace) -> int:
         or (profile == "review" and not disk_checks["exists"])
     )
     if should_capture:
+        # Priority 2: structured Session Transcript extraction (agy/pi)
+        st_text, st_meta = _capture_review_from_session_transcript(
+            addr=canonical_tid,
+            expected_round=expected_round,
+            min_bytes=args.min_bytes,
+            profile=profile,
+            since_ts=since_ts,
+        )
+        if st_text is not None:
+            _atomic_write_text(artifact_path, st_text)
+            st = artifact_path.stat()
+            if is_review_wait and pointer_dir is not None:
+                clear_review_target_pointer(pointer_dir, canonical_tid, artifact_path.name)
+            transcript_checks = {
+                **disk_checks,
+                **st_meta,
+                "capture_attempted": True,
+                "capture_source": "session_transcript",
+                "exists": True,
+                "mtime": st.st_mtime,
+                "fresh_ok": True,
+            }
+            result["checks"] = transcript_checks
+            result["ok"] = True
+            result["captured"] = True
+            result["reason"] = "ok_captured"
+            return _emit_wait_result(result, args.json)
+
+        # Priority 3: terminal screen capture fallback via `hc read`
         read_proc = run_cmd(
             ["hc", "read", addr, "--lines", str(args.read_lines)], check=False
         )
         if read_proc.returncode != 0:
             detail = read_proc.stderr.strip() or read_proc.stdout.strip()
             result["reason"] = "capture_read_failed"
-            result["checks"] = {**disk_checks, "capture_attempted": True, "read_lines": args.read_lines}
+            result["checks"] = {
+                **disk_checks,
+                **st_meta,
+                "capture_attempted": True,
+                "capture_source": "terminal_read",
+                "read_lines": args.read_lines,
+            }
             result["diagnostic"] = (
                 f"hc read {addr} --lines {args.read_lines} failed: {detail}"
             )
@@ -2830,7 +3246,9 @@ def cmd_wait(args: argparse.Namespace) -> int:
         )
         capture_checks = {
             **disk_checks,
+            **st_meta,
             "capture_attempted": True,
+            "capture_source": "terminal_read",
             "read_lines": args.read_lines,
             "size_bytes": size_bytes,
             "size_ok": size_ok,
@@ -2855,6 +3273,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
 
         _atomic_write_text(artifact_path, extracted)
         st = artifact_path.stat()
+        if is_review_wait and pointer_dir is not None:
+            clear_review_target_pointer(pointer_dir, canonical_tid, artifact_path.name)
         capture_checks["exists"] = True
         capture_checks["mtime"] = st.st_mtime
         capture_checks["fresh_ok"] = True
@@ -2922,6 +3342,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_spawn.add_argument("--name", help="Terminal name (1-32 chars [a-z0-9_-])")
     p_spawn.add_argument(
         "--cwd", default=".", help="Working directory (default: current dir)"
+    )
+    p_spawn.add_argument(
+        "--run-dir", help="Explicit runtime directory override (used for review hook env injection)"
     )
     p_spawn.add_argument("--prompt", help="Initial prompt text")
     p_spawn.add_argument("--prompt-file", help="Path to instruction file")
@@ -3037,7 +3460,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument(
         "--capture-review",
         action="store_true",
-        help="Capture read-only review output via `hc read` when artifact is missing or stale (auto-enabled for missing review artifacts)",
+        help="Capture read-only review output via 3-tier fallback (Session Transcript -> `hc read`) when artifact is missing or stale (auto-enabled for missing review artifacts)",
     )
     p_wait.add_argument(
         "--read-lines",

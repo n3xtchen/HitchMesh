@@ -67,6 +67,8 @@ class HcSessionTests(unittest.TestCase):
             "HM_SESSION_AGENT_PID",
             "HC_SESSION_AGENT_PID",
             "HC_SESSION_CACHE_DIR",
+            "HM_ROLE",
+            "HM_RUN_DIR",
         ):
             env.pop(k, None)
         env.update(env_overrides)
@@ -736,6 +738,565 @@ handlers.session_start(
 """
         subprocess.run([node, "--input-type=module", "-e", child_script], env=env, check=True)
         self.assertEqual(json.loads(rec_file.read_text("utf-8"))["session_id"], "parent-pi")
+
+    def test_agy_stop_hook_review_auto_dump_and_role_isolation(self) -> None:
+        run_dir = self.root / "run-agy"
+        run_dir.mkdir()
+        (run_dir / "review-prompt-r1.md").write_text("# R1 prompt\n", encoding="utf-8")
+        (run_dir / "review-prompt-r2.md").write_text("# R2 prompt\n", encoding="utf-8")
+
+        logs_dir = self.root / "agy-logs"
+        logs_dir.mkdir()
+        compact = logs_dir / "transcript.jsonl"
+        full = logs_dir / "transcript_full.jsonl"
+        compact.write_text(
+            json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "content": "truncated"}) + "\n",
+            encoding="utf-8",
+        )
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "# Review Report - Round 1\n- verdict: `CHANGES_REQUESTED`"}),
+                    json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "R2"}),
+                    json.dumps({"step_index": 3, "type": "PLANNER_RESPONSE", "content": "# Review Report - Round 2\n\n- verdict: `PASS`\n- blocking_issues: `0`\n"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        stop_payload = json.dumps(
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-rev",
+                "terminationReason": "completed",
+                "transcriptPath": str(compact),
+            }
+        )
+
+        # Non-review roles & normal terminal must be strict no-ops.
+        for non_review_role in ("dev", "fix", "coord", ""):
+            env_non = {
+                "HC_TERMINAL_ID": "t-nonrev",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_RUN_DIR": str(run_dir),
+            }
+            if non_review_role:
+                env_non["HM_ROLE"] = non_review_role
+            res = self.run_agy_hook(stop_payload, env_non)
+            self.assertEqual(res.returncode, 0)
+            self.assertEqual(res.stdout, "{}\n")
+        self.assertFalse((run_dir / "review-r2.md").exists())
+        self.assertFalse((run_dir / "review-r1.md").exists())
+
+        # Review role dumps to max review-prompt-r<N>.md -> review-r2.md (and prefers transcript_full.jsonl).
+        res_rev = self.run_agy_hook(
+            stop_payload,
+            {
+                "HC_TERMINAL_ID": "t-rev1",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertEqual(res_rev.returncode, 0)
+        self.assertEqual(res_rev.stdout, "{}\n")
+        dumped = (run_dir / "review-r2.md").read_text(encoding="utf-8")
+        self.assertIn("Review Report - Round 2", dumped)
+        self.assertIn("verdict: `PASS`", dumped)
+
+        # Per-terminal pointer isolates concurrent workers and takes priority over prompt scan.
+        (run_dir / ".review-target.t-rev2").write_text("review-r3.md\n", encoding="utf-8")
+        res_ptr = self.run_agy_hook(
+            stop_payload,
+            {
+                "HC_TERMINAL_ID": "t-rev2",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertEqual(res_ptr.returncode, 0)
+        self.assertEqual(res_ptr.stdout, "{}\n")
+        self.assertTrue((run_dir / "review-r3.md").is_file())
+
+        # Path traversal & symlink targets are rejected (fail-closed).
+        for bad_target in ("../escape.md", "/tmp/escape.md", "sub/escape.md", ".."):
+            (run_dir / ".review-target.t-bad").write_text(f"{bad_target}\n", encoding="utf-8")
+            res_bad = self.run_agy_hook(
+                stop_payload,
+                {
+                    "HC_TERMINAL_ID": "t-bad",
+                    "HC_TERMINAL_SOCKET": self.sock_a,
+                    "HM_SESSION_AGENT_PID": str(os.getpid()),
+                    "HM_ROLE": "review",
+                    "HM_RUN_DIR": str(run_dir),
+                },
+            )
+            self.assertEqual(res_bad.returncode, 0)
+            self.assertEqual(res_bad.stdout, "{}\n")
+        self.assertFalse((self.root / "escape.md").exists())
+
+        # Secondary generic .review-target pointer works when no prompts exist; no pointer/prompt -> silent skip.
+        run_dir_gen = self.root / "run-agy-gen"
+        run_dir_gen.mkdir()
+        res_skip = self.run_agy_hook(
+            stop_payload,
+            {
+                "HC_TERMINAL_ID": "t-gen",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir_gen),
+            },
+        )
+        self.assertEqual(res_skip.returncode, 0)
+        self.assertEqual(list(run_dir_gen.iterdir()), [])
+
+        (run_dir_gen / ".review-target").write_text("review-custom.md\n", encoding="utf-8")
+        res_gen = self.run_agy_hook(
+            stop_payload,
+            {
+                "HC_TERMINAL_ID": "t-gen",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir_gen),
+            },
+        )
+        self.assertEqual(res_gen.returncode, 0)
+        self.assertTrue((run_dir_gen / "review-custom.md").is_file())
+
+    def test_pi_extension_agent_end_review_dump_and_isolation(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        run_dir = self.root / "run-pi"
+        run_dir.mkdir()
+        (run_dir / "review-prompt-r1.md").write_text("# R1\n", encoding="utf-8")
+        (run_dir / "review-prompt-r2.md").write_text("# R2\n", encoding="utf-8")
+
+        script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import mod from {json.dumps(PI_EXT.resolve().as_uri())};
+
+const handlers = {{}};
+mod({{ on(e, fn) {{ handlers[e] = fn; }} }});
+assert.equal(typeof handlers.agent_end, "function");
+
+const runDir = process.env.HM_RUN_DIR;
+const messages = [
+  {{ role: "user", content: "Round 1" }},
+  {{ role: "assistant", content: [{{ type: "text", text: "R1 stale" }}] }},
+  {{ role: "user", content: "Round 2" }},
+  {{ role: "assistant", content: [{{ type: "thinking", thinking: "t" }}, {{ type: "text", text: "# Review Report - Round 2\\n- verdict: `PASS`" }}] }},
+];
+
+// Headless mode ignored
+handlers.agent_end({{ messages }}, {{ mode: "print" }});
+handlers.agent_end({{ messages }}, {{ hasUI: false }});
+assert.equal(fs.existsSync(path.join(runDir, "review-r2.md")), false);
+
+// Non-review roles ignored
+for (const role of ["dev", "fix", "coord", ""]) {{
+  if (role) process.env.HM_ROLE = role;
+  else delete process.env.HM_ROLE;
+  handlers.agent_end({{ messages }}, {{ mode: "tui" }});
+}}
+assert.equal(fs.existsSync(path.join(runDir, "review-r2.md")), false);
+
+// Review role dumps to max prompt round review-r2.md
+process.env.HM_ROLE = "review";
+handlers.agent_end({{ messages }}, {{ mode: "tui" }});
+const r2 = fs.readFileSync(path.join(runDir, "review-r2.md"), "utf8");
+assert.match(r2, /Review Report - Round 2/);
+assert.match(r2, /verdict: `PASS`/);
+
+// Per-terminal pointer takes priority and supports sessionManager.getBranch fallback
+fs.writeFileSync(path.join(runDir, ".review-target.t-pi-rev"), "review-r3.md\\n", "utf8");
+handlers.agent_end(
+  {{}},
+  {{
+    mode: "tui",
+    sessionManager: {{
+      getBranch: () => [
+        {{ type: "message", message: {{ role: "user", content: "R3" }} }},
+        {{ type: "message", message: {{ role: "assistant", content: "# Review Report - Round 3\\n- verdict: `PASS`" }} }},
+      ],
+    }},
+  }},
+);
+const r3 = fs.readFileSync(path.join(runDir, "review-r3.md"), "utf8");
+assert.match(r3, /Review Report - Round 3/);
+
+// Path traversal rejected (fail-closed)
+fs.writeFileSync(path.join(runDir, ".review-target.t-pi-rev"), "../escape-pi.md\\n", "utf8");
+handlers.agent_end({{ messages }}, {{ mode: "tui" }});
+assert.equal(fs.existsSync(path.join(path.dirname(runDir), "escape-pi.md")), false);
+"""
+        env = os.environ.copy()
+        for k in ("HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "XDG_RUNTIME_DIR", "HM_ROLE"):
+            env.pop(k, None)
+        env.update(
+            {
+                "HC_TERMINAL_ID": "t-pi-rev",
+                "HM_SESSION_CACHE_DIR": str(self.cache_dir),
+                "HM_RUN_DIR": str(run_dir),
+            }
+        )
+        res = subprocess.run([node, "--input-type=module", "-e", script], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+    def test_agy_stop_hook_r2_stale_pointer_symlinks_termination_and_authoritative_full(self) -> None:
+        run_dir = self.root / "run-agy-r2"
+        run_dir.mkdir()
+        p1_prompt = run_dir / "review-prompt-r1.md"
+        p1_prompt.write_text("# R1 prompt\n", encoding="utf-8")
+        os.utime(p1_prompt, (1000.0, 1000.0))
+        r1_report = run_dir / "review-r1.md"
+        r1_report.write_text("# Original R1 Report\n- verdict: `CHANGES_REQUESTED`\n", encoding="utf-8")
+        os.utime(r1_report, (1010.0, 1010.0))
+        stale_ptr = run_dir / ".review-target.t-r2"
+        stale_ptr.write_text("review-r1.md\n", encoding="utf-8")
+        os.utime(stale_ptr, (1005.0, 1005.0))
+        p2_prompt = run_dir / "review-prompt-r2.md"
+        p2_prompt.write_text("# R2 prompt\n", encoding="utf-8")
+        os.utime(p2_prompt, (2000.0, 2000.0))
+
+        logs_dir = self.root / "agy-logs-r2"
+        logs_dir.mkdir()
+        compact = logs_dir / "transcript.jsonl"
+        full = logs_dir / "transcript_full.jsonl"
+        compact.write_text(
+            json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "content": "stale R1 compact"}) + "\n",
+            encoding="utf-8",
+        )
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R2"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "# Review Report - Round 2\n- verdict: `PASS`\n"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # 1. Abnormal terminationReason skips auto-dump.
+        for bad_reason in ("aborted", "cancelled", "error"):
+            res_abort = self.run_agy_hook(
+                json.dumps(
+                    {
+                        "hookEventName": "Stop",
+                        "conversationId": "conv-r2",
+                        "terminationReason": bad_reason,
+                        "transcriptPath": str(compact),
+                    }
+                ),
+                {
+                    "HC_TERMINAL_ID": "t-r2",
+                    "HC_TERMINAL_SOCKET": self.sock_a,
+                    "HM_SESSION_AGENT_PID": str(os.getpid()),
+                    "HM_ROLE": "review",
+                    "HM_RUN_DIR": str(run_dir),
+                },
+            )
+            self.assertEqual(res_abort.returncode, 0)
+            self.assertEqual(res_abort.stdout, "{}\n")
+        self.assertFalse((run_dir / "review-r2.md").exists())
+
+        # 2. Stale round pointer (.review-target.t-r2 -> review-r1.md, mtime 1005) overridden by
+        # newer review-prompt-r2.md (mtime 2000) -> writes review-r2.md and preserves review-r1.md!
+        stop_ok = json.dumps(
+            {
+                "hookEventName": "Stop",
+                "conversationId": "conv-r2",
+                "terminationReason": "completed",
+                "transcriptPath": str(compact),
+            }
+        )
+        res_r2 = self.run_agy_hook(
+            stop_ok,
+            {
+                "HC_TERMINAL_ID": "t-r2",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertEqual(res_r2.returncode, 0)
+        self.assertIn("Original R1 Report", r1_report.read_text(encoding="utf-8"))
+        self.assertIn("Review Report - Round 2", (run_dir / "review-r2.md").read_text(encoding="utf-8"))
+
+        # 3. Custom concurrent worker target name still honors pointer even if review-prompt-r2.md is newer.
+        custom_ptr = run_dir / ".review-target.t-sec"
+        custom_ptr.write_text("review-sec-r1.md\n", encoding="utf-8")
+        os.utime(custom_ptr, (1005.0, 1005.0))
+        res_sec = self.run_agy_hook(
+            stop_ok,
+            {
+                "HC_TERMINAL_ID": "t-sec",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertEqual(res_sec.returncode, 0)
+        self.assertTrue((run_dir / "review-sec-r1.md").is_file())
+
+        # 4. Real symlink target (existing outside file), dangling symlink target, and symlink pointer rejected.
+        outside_existing = self.root / "outside-existing.md"
+        outside_existing.write_text("KEEP-ME", encoding="utf-8")
+        outside_dangling = self.root / "outside-dangling.md"
+        (run_dir / "sym-existing.md").symlink_to(outside_existing)
+        (run_dir / "sym-dangling.md").symlink_to(outside_dangling)
+
+        for tid, ptr_target in (("t-sym1", "sym-existing.md"), ("t-sym2", "sym-dangling.md")):
+            (run_dir / f".review-target.{tid}").write_text(f"{ptr_target}\n", encoding="utf-8")
+            self.run_agy_hook(
+                stop_ok,
+                {
+                    "HC_TERMINAL_ID": tid,
+                    "HC_TERMINAL_SOCKET": self.sock_a,
+                    "HM_SESSION_AGENT_PID": str(os.getpid()),
+                    "HM_ROLE": "review",
+                    "HM_RUN_DIR": str(run_dir),
+                },
+            )
+        self.assertEqual(outside_existing.read_text(encoding="utf-8"), "KEEP-ME")
+        self.assertFalse(outside_dangling.exists())
+
+        outside_ptr_src = self.root / "outside-ptr.txt"
+        outside_ptr_src.write_text("review-symptr.md\n", encoding="utf-8")
+        (run_dir / ".review-target.t-symptr").symlink_to(outside_ptr_src)
+        self.run_agy_hook(
+            stop_ok,
+            {
+                "HC_TERMINAL_ID": "t-symptr",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertFalse((run_dir / "review-symptr.md").exists())
+        err_log = (self.cache_dir / "error.log").read_text(encoding="utf-8")
+        self.assertIn("rejected symlink review target", err_log)
+        self.assertIn("rejected symlink review pointer", err_log)
+
+        # 5. Authoritative transcript_full.jsonl with empty latest turn must not fall back to compact transcript.
+        full.write_text(
+            "\n".join(
+                [
+                    json.dumps({"step_index": 0, "type": "USER_INPUT", "content": "R1"}),
+                    json.dumps({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "R1"}),
+                    json.dumps({"step_index": 2, "type": "USER_INPUT", "content": "R3"}),
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (run_dir / ".review-target.t-empty").write_text("review-empty.md\n", encoding="utf-8")
+        self.run_agy_hook(
+            stop_ok,
+            {
+                "HC_TERMINAL_ID": "t-empty",
+                "HC_TERMINAL_SOCKET": self.sock_a,
+                "HM_SESSION_AGENT_PID": str(os.getpid()),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            },
+        )
+        self.assertFalse((run_dir / "review-empty.md").exists())
+
+    def test_pi_extension_r2_stale_pointer_symlinks_and_authoritative_messages(self) -> None:
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+
+        run_dir = self.root / "run-pi-r2"
+        run_dir.mkdir()
+        r1_report = run_dir / "review-r1.md"
+        r1_report.write_text("# Original Pi R1\n- verdict: `CHANGES_REQUESTED`\n", encoding="utf-8")
+        stale_ptr = run_dir / ".review-target.t-pi-r2"
+        stale_ptr.write_text("review-r1.md\n", encoding="utf-8")
+        os.utime(stale_ptr, (1000.0, 1000.0))
+        p2 = run_dir / "review-prompt-r2.md"
+        p2.write_text("# R2\n", encoding="utf-8")
+        os.utime(p2, (2000.0, 2000.0))
+
+        outside_existing = self.root / "pi-outside-existing.md"
+        outside_existing.write_text("KEEP-PI", encoding="utf-8")
+        outside_dangling = self.root / "pi-outside-dangling.md"
+        (run_dir / "sym-existing.md").symlink_to(outside_existing)
+        (run_dir / "sym-dangling.md").symlink_to(outside_dangling)
+        outside_ptr_src = self.root / "pi-outside-ptr.txt"
+        outside_ptr_src.write_text("review-from-symptr.md\n", encoding="utf-8")
+        (run_dir / ".review-target.t-pi-symptr").symlink_to(outside_ptr_src)
+
+        script = f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import mod from {json.dumps(PI_EXT.resolve().as_uri())};
+
+const runDir = process.env.HM_RUN_DIR;
+const messages = [
+  {{ role: "user", content: "R2" }},
+  {{ role: "assistant", content: "# Review Report - Round 2\\n- verdict: `PASS`" }},
+];
+
+// 1. Stale round pointer overridden by newer review-prompt-r2.md -> writes review-r2.md, keeps review-r1.md
+const h1 = {{}};
+mod({{ on(e, fn) {{ h1[e] = fn; }} }});
+h1.agent_end({{ messages }}, {{ mode: "tui" }});
+assert.match(fs.readFileSync(path.join(runDir, "review-r1.md"), "utf8"), /Original Pi R1/);
+assert.match(fs.readFileSync(path.join(runDir, "review-r2.md"), "utf8"), /Review Report - Round 2/);
+
+// 2. Real symlink (existing + dangling) and symlink pointer rejected fail-closed
+for (const [tid, target] of [["t-pi-sym1", "sym-existing.md"], ["t-pi-sym2", "sym-dangling.md"]]) {{
+  process.env.HC_TERMINAL_ID = tid;
+  fs.writeFileSync(path.join(runDir, `.review-target.${{tid}}`), `${{target}}\\n`, "utf8");
+  const h = {{}};
+  mod({{ on(e, fn) {{ h[e] = fn; }} }});
+  h.agent_end({{ messages }}, {{ mode: "tui" }});
+}}
+process.env.HC_TERMINAL_ID = "t-pi-symptr";
+const hSymPtr = {{}};
+mod({{ on(e, fn) {{ hSymPtr[e] = fn; }} }});
+hSymPtr.agent_end({{ messages }}, {{ mode: "tui" }});
+assert.equal(fs.existsSync(path.join(runDir, "review-from-symptr.md")), false);
+
+// 3. Authoritative non-empty event.messages with empty latest turn does NOT fall back to stale sessionManager
+process.env.HC_TERMINAL_ID = "t-pi-empty";
+fs.writeFileSync(path.join(runDir, ".review-target.t-pi-empty"), "review-empty.md\\n", "utf8");
+const hEmpty = {{}};
+mod({{ on(e, fn) {{ hEmpty[e] = fn; }} }});
+hEmpty.agent_end(
+  {{ messages: [{{ role: "user", content: "R3" }}] }},
+  {{
+    mode: "tui",
+    sessionManager: {{
+      getBranch: () => [
+        {{ type: "message", message: {{ role: "user", content: "R1" }} }},
+        {{ type: "message", message: {{ role: "assistant", content: "stale R1 branch" }} }},
+      ],
+    }},
+  }},
+);
+assert.equal(fs.existsSync(path.join(runDir, "review-empty.md")), false);
+"""
+        env = os.environ.copy()
+        for k in ("HC_TERMINAL_SOCKET", "HC_SOCKET", "HC_SESSION", "XDG_RUNTIME_DIR"):
+            env.pop(k, None)
+        env.update(
+            {
+                "HC_TERMINAL_ID": "t-pi-r2",
+                "HM_SESSION_CACHE_DIR": str(self.cache_dir),
+                "HM_ROLE": "review",
+                "HM_RUN_DIR": str(run_dir),
+            }
+        )
+        res = subprocess.run([node, "--input-type=module", "-e", script], env=env, capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(outside_existing.read_text(encoding="utf-8"), "KEEP-PI")
+        self.assertFalse(outside_dangling.exists())
+        err_log = (self.cache_dir / "error.log").read_text(encoding="utf-8")
+        self.assertIn("rejected symlink review target", err_log)
+        self.assertIn("rejected symlink review pointer", err_log)
+
+    def test_nested_call_guard_blocks_review_dump_for_agy_stop_and_pi_agent_end(self) -> None:
+        # Check whether ps -o ppid= works in the current environment (blocked in macOS sandbox).
+        try:
+            ps_probe = subprocess.run(
+                ["ps", "-o", "ppid=", "-p", str(os.getpid())],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except OSError:
+            self.skipTest("ps -o ppid= is unavailable in this sandbox")
+        if ps_probe.returncode != 0 or not ps_probe.stdout.strip().isdigit():
+            self.skipTest("ps -o ppid= is unavailable in this sandbox")
+
+        parent_pid = os.getpid()
+        run_dir = self.root / "run-nested"
+        run_dir.mkdir()
+        (run_dir / "review-prompt-r1.md").write_text("# R1\n", encoding="utf-8")
+
+        # Seed parent live session record for t-nest
+        rec_file = expected_record_file(self.cache_dir, self.sock_a, "t-nest")
+        rec_file.write_text(
+            json.dumps(
+                {
+                    "agent": "agy",
+                    "session_id": "parent-sess",
+                    "terminal_id": "t-nest",
+                    "pid": parent_pid,
+                    "cwd": "/repo",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                }
+            ),
+            encoding="utf-8",
+        )
+        tr = self.root / "nested-transcript.jsonl"
+        tr.write_text(
+            json.dumps({"step_index": 0, "type": "PLANNER_RESPONSE", "content": "nested child reply"}) + "\n",
+            encoding="utf-8",
+        )
+        agy_child_code = f"""
+import json, os, subprocess
+env = os.environ.copy()
+env.update({{
+    "HM_SESSION_CACHE_DIR": {str(self.cache_dir)!r},
+    "HC_TERMINAL_ID": "t-nest",
+    "HC_TERMINAL_SOCKET": {self.sock_a!r},
+    "HM_SESSION_AGENT_PID": str(os.getpid()),
+    "HM_ROLE": "review",
+    "HM_RUN_DIR": {str(run_dir)!r},
+}})
+r = subprocess.run(
+    ["/bin/sh", {str(AGY_HOOK)!r}],
+    input=json.dumps({{"hookEventName": "Stop", "terminationReason": "completed", "transcriptPath": {str(tr)!r}}}),
+    text=True, capture_output=True, env=env, check=True,
+)
+assert r.stdout == "{{}}\\n"
+"""
+        subprocess.run([sys.executable, "-c", agy_child_code], check=True)
+        self.assertFalse((run_dir / "review-r1.md").exists())
+
+        node = shutil.which("node")
+        if node:
+            pi_child_script = f"""
+import mod from {json.dumps(PI_EXT.resolve().as_uri())};
+const handlers = {{}};
+mod({{ on(e, fn) {{ handlers[e] = fn; }} }});
+handlers.agent_end(
+  {{ messages: [{{ role: "assistant", content: "nested pi reply" }}] }},
+  {{ mode: "tui" }},
+);
+"""
+            env = os.environ.copy()
+            env.update(
+                {
+                    "HM_SESSION_CACHE_DIR": str(self.cache_dir),
+                    "HC_TERMINAL_ID": "t-nest",
+                    "HC_TERMINAL_SOCKET": self.sock_a,
+                    "HM_ROLE": "review",
+                    "HM_RUN_DIR": str(run_dir),
+                }
+            )
+            subprocess.run([node, "--input-type=module", "-e", pi_child_script], env=env, check=True)
+            self.assertFalse((run_dir / "review-r1.md").exists())
 
 
 if __name__ == "__main__":

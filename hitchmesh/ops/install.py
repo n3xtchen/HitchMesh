@@ -364,6 +364,7 @@ def desired_hooks_group(hook_script: Path) -> dict[str, list[dict[str, Any]]]:
     return {
         "SessionStart": [{"type": "command", "command": hook_cmd, "timeout": 10}],
         "PreInvocation": [{"type": "command", "command": hook_cmd, "timeout": 10}],
+        "Stop": [{"type": "command", "command": hook_cmd, "timeout": 10}],
     }
 
 

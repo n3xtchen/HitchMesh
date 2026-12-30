@@ -192,16 +192,35 @@ def _check_hooks_and_extensions() -> list[CheckResult]:
                         f"{install.HOOKS_GROUP_NAME} missing from {cfg_path}",
                     )
                 )
-            elif agy_targets and data.get(install.HOOKS_GROUP_NAME) != install.desired_hooks_group(
-                agy_targets[0]
-            ):
-                results.append(
-                    CheckResult(
-                        "hooks.json:group",
-                        "fail",
-                        f"{install.HOOKS_GROUP_NAME} in {cfg_path} does not match expected command for {agy_targets[0]}",
+            elif agy_targets:
+                expected_group = install.desired_hooks_group(agy_targets[0])
+                actual_group = data.get(install.HOOKS_GROUP_NAME)
+                if actual_group != expected_group:
+                    missing_events = (
+                        [k for k in expected_group if k not in actual_group]
+                        if isinstance(actual_group, dict)
+                        else list(expected_group)
                     )
-                )
+                    suffix = (
+                        f" (missing events: {', '.join(missing_events)}; run `hm install hooks`)"
+                        if missing_events
+                        else ""
+                    )
+                    results.append(
+                        CheckResult(
+                            "hooks.json:group",
+                            "fail",
+                            f"{install.HOOKS_GROUP_NAME} in {cfg_path} does not match expected command for {agy_targets[0]}{suffix}",
+                        )
+                    )
+                else:
+                    results.append(
+                        CheckResult(
+                            "hooks.json:group",
+                            "ok",
+                            f"{install.HOOKS_GROUP_NAME} present and valid in {cfg_path}",
+                        )
+                    )
             else:
                 results.append(
                     CheckResult(

@@ -7,10 +7,11 @@ related:
   - docs/adr/0002-naming-and-contracts.md
   - docs/adr/0003-herdr-core-runtime.md
   - docs/adr/0004-single-channel-wait.md
+  - docs/adr/0005-review-hook-auto-dump.md
   - docs/migration-from-hc.md
 ---
 
-本文档描述 HitchMesh 重构后的目标架构（对应 [ADR-0001](adr/0001-repo-layout.md)、[ADR-0002](adr/0002-naming-and-contracts.md)、[ADR-0003](adr/0003-herdr-core-runtime.md) 与 [ADR-0004](adr/0004-single-channel-wait.md)），覆盖组件分层、命令路由、数据流、Adapter 扩展协议、XDG 路径规范与构建校验入口。
+本文档描述 HitchMesh 重构后的目标架构（对应 [ADR-0001](adr/0001-repo-layout.md)、[ADR-0002](adr/0002-naming-and-contracts.md)、[ADR-0003](adr/0003-herdr-core-runtime.md)、[ADR-0004](adr/0004-single-channel-wait.md) 与 [ADR-0005](adr/0005-review-hook-auto-dump.md)），覆盖组件分层、命令路由、数据流、Adapter 扩展协议、XDG 路径规范与构建校验入口。
 
 ## 1. 系统分层与依赖方向
 
@@ -96,7 +97,7 @@ flowchart TD
 一次典型多 Agent 任务的数据流分为 4 个阶段：
 
 1. **编排启动**：调用方执行 `hm init` 与 `hm spawn`，`orchestrator.py` 在 `<repo>/.hm-runs/<task-id>/`（非 Git 目录回退到 `${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/`）写入 `meta.json`，更新全局索引 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/index.json`，并经 `herdr.py` 调用 `hc run` 启动子 Agent 终端，打上 `hm.task` / `hm.role` / `hm.parent` / `hm.worker` / `hm.round` 标签。
-2. **运行时会话捕获**：子 Agent 在 `hc` 终端启动后，已安装的运行时接入资产（`agy` 的 `hook.sh`、`pi` 的 `extension.ts`）读取 `HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET`，将 `{agent, session_id, ...}` 原子写入 `${XDG_CACHE_HOME:-~/.cache}/hitchmesh/sessions/<sock_hash>__<terminal_id>.json`。
+2. **运行时会话捕获与只读 review 自动落盘**：子 Agent 在 `hc` 终端启动后，已安装的运行时接入资产（`agy` 的 `hook.sh`、`pi` 的 `extension.ts`）读取 `HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET`，将 `{agent, session_id, ...}` 原子写入 `${XDG_CACHE_HOME:-~/.cache}/hitchmesh/sessions/<sock_hash>__<terminal_id>.json`。对于由 `hm spawn --role review` 注入 `HM_ROLE=review` 与 `HM_RUN_DIR` 的只读评审终端，轮次结束时经 `agy` `Stop` Hook 或 `pi` `agent_end` Extension 自动将本轮最终 assistant 回复原子落盘至 `<HM_RUN_DIR>/review-r<N>.md`；`hm wait` 按「磁盘新鲜产物 → Session Transcript 结构化提取 → `hc read` 终端抓屏」三级兜底收敛（见 [ADR-0005](adr/0005-review-hook-auto-dump.md)）。
 3. **打包与归档**：任务推进或收尾时，`bundle.py` 调用 `session.py` 查询活终端对应的会话 ID 并写入运行目录的 `sessions.json`，随后遍历 Adapter 注册表提取完整会话记录，产出包含 `case.json`（含 `hitchmesh` 版本元信息）的案例包；`case_store.py` 负责落本地暂存、经 `rclone` 上传远端并同步本地台账。
 4. **桌面端可视化**：`mods/hitchmesh-handoff` 在 `herdr-app` 内读取全局任务索引、运行目录产物与活终端标签，将任务树、轮次与评审结论呈现到侧边面板。
 

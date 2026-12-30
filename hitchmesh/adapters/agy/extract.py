@@ -1025,6 +1025,118 @@ def parse_session(
     }
 
 
+def extract_last_assistant_text_from_steps(steps: list[dict[str, Any]]) -> str | None:
+    """从 agy 会话步骤中提取最新一轮最后一条非空 assistant 文本。"""
+    if not steps:
+        return None
+    last_user_idx = -1
+    for idx, step in enumerate(steps):
+        if str(step.get("type") or "") == "USER_INPUT":
+            last_user_idx = idx
+    scope = steps[last_user_idx + 1 :] if last_user_idx >= 0 else steps
+    for step in reversed(scope):
+        if str(step.get("type") or "") != "PLANNER_RESPONSE":
+            continue
+        content = step.get("content")
+        if isinstance(content, str) and content.strip():
+            return content.strip()
+    return None
+
+
+def _is_fresh_file(path: Path, min_mtime: float | None) -> bool:
+    if min_mtime is None or min_mtime <= 0:
+        return True
+    try:
+        return path.stat().st_mtime > min_mtime
+    except OSError:
+        return False
+
+
+def extract_last_assistant_text_from_jsonl(
+    path: Path,
+    min_mtime: float | None = None,
+) -> str | None:
+    """从 agy transcript JSONL 提取最新一轮最后一条非空 assistant 文本。"""
+    candidates: list[Path] = []
+    if path.name == "transcript.jsonl":
+        full_sibling = path.parent / "transcript_full.jsonl"
+        if full_sibling.is_file():
+            candidates.append(full_sibling)
+    if path.is_file():
+        candidates.append(path)
+    for cand in candidates:
+        if not _is_fresh_file(cand, min_mtime):
+            if cand.name == "transcript_full.jsonl":
+                return None
+            continue
+        try:
+            steps = _load_steps_from_jsonl(cand)
+        except OSError:
+            continue
+        if steps:
+            # 一旦解析出非空 steps（尤其是 transcript_full.jsonl），即视为权威真源，
+            # 当轮无 PLANNER_RESPONSE 时直接返回 None，绝不向更旧文件回退泄漏上轮回复。
+            return extract_last_assistant_text_from_steps(steps)
+    return None
+
+
+def extract_last_assistant_text(
+    session_id: str,
+    gemini_dir: Path | None = None,
+    source: str = "all",
+    min_mtime: float | None = None,
+) -> str | None:
+    """按 conversation_id 从本机 agy transcript 提取最新一轮最后一条非空 assistant 文本。"""
+    if not session_id or not session_id.strip():
+        return None
+    cid = session_id.strip()
+    if gemini_dir is not None:
+        resolved_dir = gemini_dir.expanduser()
+    else:
+        env_dir = os.environ.get("HM_GEMINI_DIR", "").strip()
+        resolved_dir = Path(env_dir).expanduser() if env_dir else Path.home() / ".gemini"
+    roots = SOURCE_ALIASES.get(source, DEFAULT_SOURCES)
+    full_p, compact_p = _resolve_transcript_paths(resolved_dir, cid, "", roots)
+    for cand in (full_p, compact_p):
+        if cand is None or not cand.is_file():
+            continue
+        if not _is_fresh_file(cand, min_mtime):
+            return None
+        try:
+            steps = _load_steps_from_jsonl(cand)
+        except OSError:
+            continue
+        if steps:
+            return extract_last_assistant_text_from_steps(steps)
+    try:
+        sessions = load_sessions(resolved_dir, source=source)
+    except (OSError, sqlite3.Error):
+        return None
+    meta = sessions.get(cid)
+    if meta is None:
+        return None
+    for cand in (meta.transcript_full_path, meta.transcript_compact_path):
+        if cand is None or not cand.is_file():
+            continue
+        if not _is_fresh_file(cand, min_mtime):
+            return None
+        try:
+            steps = _load_steps_from_jsonl(cand)
+        except OSError:
+            continue
+        if steps:
+            return extract_last_assistant_text_from_steps(steps)
+    if meta.fts_db_path is not None and meta.fts_db_path.is_file():
+        if not _is_fresh_file(meta.fts_db_path, min_mtime):
+            return None
+        try:
+            steps = _load_steps_from_fts(meta.fts_db_path, cid)
+        except (OSError, sqlite3.Error):
+            return None
+        return extract_last_assistant_text_from_steps(steps)
+    return None
+
+
 def _safe_fence(text: str, lang: str = "text") -> str:
     """动态计算比正文内最长连续反引号更长的围栏，防止代码块冲突。"""
     max_ticks = 0

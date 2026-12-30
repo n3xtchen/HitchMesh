@@ -1223,5 +1223,558 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
         self.assertEqual(self.index_file.read_text(encoding="utf-8"), "{corrupt")
 
 
+class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory(prefix="hm-review-hook-test-")
+        self.root = Path(self.tmp.name).resolve()
+        self.workdir = self.root / "repo"
+        self.workdir.mkdir()
+        self.run_dir = self.root / "runs" / "rev-demo"
+        self.run_dir.mkdir(parents=True)
+        self.cfg_path = self.root / "config.json"
+        self.cfg_path.write_text("{}", encoding="utf-8")
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _run_spawn_dry(
+        self,
+        argv: list[str],
+        *,
+        hc_supports_env: bool = False,
+        templates: list[str] | None = None,
+        template_specs: dict[str, str] | None = None,
+    ) -> tuple[int, str, str]:
+        out = io.StringIO()
+        err = io.StringIO()
+        specs = template_specs if template_specs is not None else {t: "" for t in (templates or [])}
+        with (
+            redirect_stdout(out),
+            redirect_stderr(err),
+            mock.patch.object(hc, "get_caller_info", return_value={}),
+            mock.patch.object(hc, "list_hc_templates", return_value=(list(specs.keys()), None)),
+            mock.patch.object(hc, "list_hc_template_specs", return_value=(specs, None)),
+            mock.patch.object(hc, "_hc_run_supports_env", return_value=hc_supports_env),
+        ):
+            rc = hc.main(["spawn", "--config", str(self.cfg_path), "--dry-run", "--json", *argv])
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_spawn_review_env_injection_and_role_isolation(self) -> None:
+        # 1. review role with existing run_dir & hc run without --env -> env wrapper preserves --mode plan
+        rc, out, _ = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--task",
+                "rev-demo",
+                "--run-dir",
+                str(self.run_dir),
+                "--cwd",
+                str(self.workdir),
+                "--cli",
+                "agy",
+                "--prompt",
+                "Review R1",
+            ],
+            hc_supports_env=False,
+        )
+        self.assertEqual(rc, 0)
+        data = json.loads(out)
+        cmd = data["command"]
+        sep_idx = cmd.index("--")
+        self.assertEqual(
+            cmd[sep_idx + 1 : sep_idx + 5],
+            ["env", "HM_ROLE=review", f"HM_RUN_DIR={self.run_dir}", "agy"],
+        )
+        self.assertIn("--mode", cmd)
+        self.assertIn("plan", cmd)
+        self.assertEqual(
+            data["env"],
+            {"HM_ROLE": "review", "HM_RUN_DIR": str(self.run_dir)},
+        )
+
+        # 2. review role with hc run supporting --env -> passes --env before --
+        rc2, out2, _ = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--task",
+                "rev-demo",
+                "--run-dir",
+                str(self.run_dir),
+                "--cwd",
+                str(self.workdir),
+                "--cli",
+                "pi",
+                "--prompt",
+                "Review R1",
+            ],
+            hc_supports_env=True,
+        )
+        self.assertEqual(rc2, 0)
+        data2 = json.loads(out2)
+        cmd2 = data2["command"]
+        sep_idx2 = cmd2.index("--")
+        self.assertIn("--env", cmd2[:sep_idx2])
+        self.assertIn("HM_ROLE=review", cmd2[:sep_idx2])
+        self.assertIn(f"HM_RUN_DIR={self.run_dir}", cmd2[:sep_idx2])
+        self.assertEqual(cmd2[sep_idx2 + 1], "pi")
+        self.assertIn("--exclude-tools", cmd2)
+
+        # 3a. Default template `reviewer` with expandable CLI command (no hc run --env):
+        # expands template preserving --mode plan --model and wraps with `env HM_ROLE=review HM_RUN_DIR=...`
+        rc_tmpl_exp, out_tmpl_exp, err_tmpl_exp = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--task",
+                "rev-demo",
+                "--run-dir",
+                str(self.run_dir),
+                "--cwd",
+                str(self.workdir),
+                "--prompt",
+                "Review R1",
+            ],
+            hc_supports_env=False,
+            template_specs={"reviewer": "agy --mode plan --model gemini-4-neon-high"},
+        )
+        self.assertEqual(rc_tmpl_exp, 0, err_tmpl_exp)
+        data_tmpl_exp = json.loads(out_tmpl_exp)
+        sep_te = data_tmpl_exp["command"].index("--")
+        self.assertEqual(
+            data_tmpl_exp["command"][sep_te + 1 :],
+            [
+                "env",
+                "HM_ROLE=review",
+                f"HM_RUN_DIR={self.run_dir}",
+                "agy",
+                "--mode",
+                "plan",
+                "--model",
+                "gemini-4-neon-high",
+                "-i",
+                "Review R1",
+            ],
+        )
+        self.assertEqual(
+            data_tmpl_exp["env"],
+            {"HM_ROLE": "review", "HM_RUN_DIR": str(self.run_dir)},
+        )
+
+        # 3b. Auto-matched template with opaque command falls back to build_cli_command + env wrapper
+        rc_tmpl_auto, out_tmpl_auto, _ = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--task",
+                "rev-demo",
+                "--run-dir",
+                str(self.run_dir),
+                "--cwd",
+                str(self.workdir),
+                "--prompt",
+                "Review R1",
+            ],
+            hc_supports_env=False,
+            template_specs={"reviewer": "custom-wrapper --flag"},
+        )
+        self.assertEqual(rc_tmpl_auto, 0)
+        data_tmpl_auto = json.loads(out_tmpl_auto)
+        sep_ta = data_tmpl_auto["command"].index("--")
+        self.assertEqual(
+            data_tmpl_auto["command"][sep_ta + 1 : sep_ta + 4],
+            ["env", "HM_ROLE=review", f"HM_RUN_DIR={self.run_dir}"],
+        )
+        self.assertEqual(
+            data_tmpl_auto["env"],
+            {"HM_ROLE": "review", "HM_RUN_DIR": str(self.run_dir)},
+        )
+
+        # 3c. Explicit --template with opaque command warns and does not prepend `env`
+        rc_tmpl, out_tmpl, err_tmpl = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--task",
+                "rev-demo",
+                "--run-dir",
+                str(self.run_dir),
+                "--cwd",
+                str(self.workdir),
+                "--template",
+                "reviewer",
+                "--prompt",
+                "Review R1",
+            ],
+            hc_supports_env=False,
+            template_specs={"reviewer": "custom-wrapper --flag"},
+        )
+        self.assertEqual(rc_tmpl, 0)
+        data_tmpl = json.loads(out_tmpl)
+        sep_t = data_tmpl["command"].index("--")
+        self.assertEqual(data_tmpl["command"][sep_t + 1], "reviewer")
+        self.assertIn("does not support --env", err_tmpl)
+
+        # 4. Non-review roles (dev/fix/coord) NEVER inject HM_ROLE or HM_RUN_DIR
+        for role in ("dev", "fix", "coord"):
+            rc_nr, out_nr, _ = self._run_spawn_dry(
+                [
+                    "--role",
+                    role,
+                    "--task",
+                    "rev-demo",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--cwd",
+                    str(self.workdir),
+                    "--cli",
+                    "agy",
+                    "--prompt",
+                    "Do work",
+                ],
+                hc_supports_env=False,
+            )
+            self.assertEqual(rc_nr, 0)
+            data_nr = json.loads(out_nr)
+            self.assertNotIn("env", data_nr)
+            self.assertNotIn("HM_ROLE=review", data_nr["command"])
+            self.assertNotIn(f"HM_RUN_DIR={self.run_dir}", data_nr["command"])
+
+        # 5. review role when run_dir does not exist -> no injection
+        missing_dir = self.root / "runs" / "does-not-exist"
+        rc_miss, out_miss, _ = self._run_spawn_dry(
+            [
+                "--role",
+                "review",
+                "--run-dir",
+                str(missing_dir),
+                "--cwd",
+                str(self.workdir),
+                "--cli",
+                "agy",
+                "--prompt",
+                "Review",
+            ],
+            hc_supports_env=False,
+        )
+        self.assertEqual(rc_miss, 0)
+        data_miss = json.loads(out_miss)
+        self.assertNotIn("env", data_miss)
+        self.assertNotIn("HM_ROLE=review", data_miss["command"])
+
+    def test_spawn_review_writes_terminal_pointer_and_hides_from_artifacts(self) -> None:
+        prompt_file = self.run_dir / "review-prompt-r2.md"
+        prompt_file.write_text("# Review prompt R2\n", encoding="utf-8")
+        out = io.StringIO()
+        with (
+            redirect_stdout(out),
+            mock.patch.object(hc, "get_caller_info", return_value={}),
+            mock.patch.object(hc, "list_hc_templates", return_value=([], None)),
+            mock.patch.object(hc, "_hc_run_supports_env", return_value=False),
+            mock.patch.object(
+                hc,
+                "run_json_cmd",
+                return_value={"address": "t-rev9", "state": "live", "first_message": {"sent": True}},
+            ),
+            mock.patch.object(hc, "upsert_run_index"),
+            mock.patch.object(hc, "soft_register_task"),
+            mock.patch.object(hc, "soft_bind_task"),
+        ):
+            rc = hc.main(
+                [
+                    "spawn",
+                    "--config",
+                    str(self.cfg_path),
+                    "--role",
+                    "review",
+                    "--task",
+                    "rev-demo",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--cwd",
+                    str(self.workdir),
+                    "--cli",
+                    "agy",
+                    "--prompt-file",
+                    str(prompt_file),
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        spawn_payload = json.loads(out.getvalue())
+        self.assertEqual(
+            spawn_payload["env"],
+            {"HM_ROLE": "review", "HM_RUN_DIR": str(self.run_dir)},
+        )
+        ptr = self.run_dir / ".review-target.t-rev9"
+        self.assertTrue(ptr.is_file())
+        self.assertEqual(ptr.read_text(encoding="utf-8").strip(), "review-r2.md")
+        self.assertNotIn(".review-target.t-rev9", hc.list_task_artifacts(self.run_dir))
+
+    def test_hc_run_supports_env_probing(self) -> None:
+        with mock.patch.object(
+            hc, "run_cmd", return_value=_cp(stdout="Usage: hc run [--env KEY=VAL] ...", returncode=0)
+        ):
+            self.assertTrue(hc._hc_run_supports_env())
+        with mock.patch.object(
+            hc, "run_cmd", return_value=_cp(stdout="Usage: hc run [--bg] [--label K=V]", returncode=0)
+        ):
+            self.assertFalse(hc._hc_run_supports_env())
+        # Non-zero exit code must return False even if stderr mentions --env
+        with mock.patch.object(
+            hc, "run_cmd", return_value=_cp(stderr="error: unknown flag --env", returncode=2)
+        ):
+            self.assertFalse(hc._hc_run_supports_env())
+
+    def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_freshness(self) -> None:
+        idle_resp = _cp(stdout=json.dumps({"state": "live", "status": {"state": "idle"}}))
+        valid_r2 = (
+            "# Review Report - Round 2\n\n"
+            "- verdict: `PASS`\n"
+            "- blocking_issues: `0`\n\n"
+            "## Summary\n" + "Round 2 verified cleanly after rework. " * 4 + "\n"
+        )
+        abs_r2 = self.run_dir / "review-r2.md"
+
+        # 1. Passing terminal alias `--terminal review-demo` and absolute `--expect` (without --task/--run-dir)
+        # resolves canonical_tid="t18w", writes `.review-target.t18w` during wait, passes `t18w` & `min_mtime`
+        # to Tier 2 session transcript, and cleans up `.review-target.t18w` on success.
+        seen_pointer_during_wait: list[str] = []
+
+        def fake_run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess:
+            ptr_file = self.run_dir / ".review-target.t18w"
+            if ptr_file.is_file():
+                seen_pointer_during_wait.append(ptr_file.read_text(encoding="utf-8").strip())
+            return idle_resp
+
+        with (
+            mock.patch.object(
+                hc,
+                "get_caller_info",
+                return_value={"address": "t18w", "state": "live", "labels": {"hm.role": "review"}},
+            ),
+            mock.patch.object(hc, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(
+                hc.session,
+                "validate_record",
+                return_value=({"agent": "agy", "session_id": "conv-r2"}, ""),
+            ) as m_val,
+            mock.patch.object(
+                hc.agy_extract,
+                "extract_last_assistant_text",
+                return_value=valid_r2,
+            ) as m_ext,
+        ):
+            rc, out, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "review-demo",
+                    "--expect",
+                    str(abs_r2),
+                    "--since",
+                    "1500",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        payload = json.loads(out)
+        self.assertEqual(payload["checks"]["capture_source"], "session_transcript")
+        self.assertEqual(seen_pointer_during_wait, ["review-r2.md"])
+        # Canonical ID passed to session.validate_record (not alias "review-demo")
+        self.assertEqual(m_val.call_args.args[0], "t18w")
+        # min_mtime=1500.0 passed to extract_last_assistant_text
+        self.assertEqual(m_ext.call_args.kwargs.get("min_mtime"), 1500.0)
+        # Pointer cleaned up after successful convergence
+        self.assertFalse((self.run_dir / ".review-target.t18w").exists())
+        self.assertFalse((self.run_dir / ".review-target.review-demo").exists())
+
+    def test_wait_three_tier_priority_disk_transcript_terminal(self) -> None:
+        idle_resp = _cp(stdout=json.dumps({"state": "live", "status": {"state": "idle"}}))
+        valid_report = (
+            "# Review Report - Round 1\n\n"
+            "- verdict: `PASS`\n"
+            "- blocking_issues: `0`\n\n"
+            "## Summary\n" + "Everything looks clean and well-tested. " * 4 + "\n"
+        )
+
+        # Tier 1: Disk hit (fresh valid file from Hook) -> capture_source == "disk", no transcript or hc read
+        p1 = self.run_dir / "review-r1.md"
+        p1.write_text(valid_report, encoding="utf-8")
+        os.utime(p1, (2000.0, 2000.0))
+        with (
+            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd,
+            mock.patch.object(hc.session, "validate_record") as m_sess,
+        ):
+            rc, out, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "trev1",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--expect",
+                    "review-r1.md",
+                    "--since",
+                    "1000",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        d1 = json.loads(out)
+        self.assertEqual(d1["checks"]["capture_source"], "disk")
+        self.assertFalse(d1["captured"])
+        self.assertEqual(m_cmd.call_count, 1)
+        m_sess.assert_not_called()
+
+        # Tier 2 (agy): Missing disk file -> extracts from agy session transcript, hc read NOT called
+        p1.unlink()
+        with (
+            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd2,
+            mock.patch.object(
+                hc.session,
+                "validate_record",
+                return_value=({"agent": "agy", "session_id": "conv-123"}, ""),
+            ),
+            mock.patch.object(
+                hc.agy_extract,
+                "extract_last_assistant_text",
+                return_value=valid_report,
+            ),
+        ):
+            rc2, out2, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "trev1",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--expect",
+                    "review-r1.md",
+                    "--since",
+                    "1000",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc2, 0)
+        d2 = json.loads(out2)
+        self.assertTrue(d2["captured"])
+        self.assertEqual(d2["checks"]["capture_source"], "session_transcript")
+        self.assertEqual(d2["checks"]["session_agent"], "agy")
+        self.assertEqual(m_cmd2.call_count, 1)  # only hc wait; hc read skipped!
+        self.assertIn("verdict: `PASS`", p1.read_text(encoding="utf-8"))
+
+        # Tier 2 (pi): Missing disk file -> extracts from pi session transcript
+        p1.unlink()
+        with (
+            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd_pi,
+            mock.patch.object(
+                hc.session,
+                "validate_record",
+                return_value=({"agent": "pi", "session_id": "pi-sess-456"}, ""),
+            ),
+            mock.patch.object(
+                hc.pi_extract,
+                "extract_last_assistant_text",
+                return_value=valid_report,
+            ),
+        ):
+            rc_pi, out_pi, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "trev-pi",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--expect",
+                    "review-r1.md",
+                    "--since",
+                    "1000",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc_pi, 0)
+        d_pi = json.loads(out_pi)
+        self.assertEqual(d_pi["checks"]["capture_source"], "session_transcript")
+        self.assertEqual(d_pi["checks"]["session_agent"], "pi")
+        self.assertEqual(m_cmd_pi.call_count, 1)
+
+        # Tier 3 fallback: invalid transcript (missing verdict) does NOT write, falls back to hc read
+        p1.unlink()
+        with (
+            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(
+                hc,
+                "run_cmd",
+                side_effect=[idle_resp, _cp(stdout=valid_report)],
+            ) as m_cmd3,
+            mock.patch.object(
+                hc.session,
+                "validate_record",
+                return_value=({"agent": "agy", "session_id": "conv-bad"}, ""),
+            ),
+            mock.patch.object(
+                hc.agy_extract,
+                "extract_last_assistant_text",
+                return_value="Incomplete draft without verdict line " * 5,
+            ),
+        ):
+            rc3, out3, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "trev1",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--expect",
+                    "review-r1.md",
+                    "--since",
+                    "1000",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc3, 0)
+        d3 = json.loads(out3)
+        self.assertTrue(d3["captured"])
+        self.assertEqual(d3["checks"]["capture_source"], "terminal_read")
+        self.assertEqual(m_cmd3.call_count, 2)  # hc wait + hc read
+        self.assertIn("verdict: `PASS`", p1.read_text(encoding="utf-8"))
+
+        # Both Tier 2 and Tier 3 fail validation -> refuses to overwrite existing stale file
+        stale_content = "# Old Stale Content\n- verdict: `PASS`\n" + "old " * 30 + "\n"
+        p1.write_text(stale_content, encoding="utf-8")
+        os.utime(p1, (500.0, 500.0))
+        with (
+            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(
+                hc,
+                "run_cmd",
+                side_effect=[idle_resp, _cp(stdout="still invalid without verdict " * 5)],
+            ),
+            mock.patch.object(
+                hc.session,
+                "validate_record",
+                return_value=(None, "no session record"),
+            ),
+        ):
+            rc4, out4, _ = _run_wait_cli(
+                [
+                    "--terminal",
+                    "trev1",
+                    "--run-dir",
+                    str(self.run_dir),
+                    "--expect",
+                    "review-r1.md",
+                    "--since",
+                    "1000",
+                    "--capture-review",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc4, 1)
+        d4 = json.loads(out4)
+        self.assertEqual(d4["reason"], "capture_validation_failed")
+        self.assertEqual(p1.read_text(encoding="utf-8"), stale_content)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -794,6 +794,76 @@ def parse_session(meta: SessionMeta, *, redact_home: bool = False) -> dict[str, 
     }
 
 
+def extract_last_assistant_text_from_entries(entries: list[dict[str, Any]]) -> str | None:
+    """从 pi 会话条目中提取最新一轮最后一条非空 assistant 文本。"""
+    if not entries:
+        return None
+    last_user_idx = -1
+    for idx, entry in enumerate(entries):
+        if str(entry.get("type") or "") != "message":
+            continue
+        msg = entry.get("message")
+        if isinstance(msg, dict) and str(msg.get("role") or "") == "user":
+            last_user_idx = idx
+    scope = entries[last_user_idx + 1 :] if last_user_idx >= 0 else entries
+    for entry in reversed(scope):
+        if str(entry.get("type") or "") != "message":
+            continue
+        msg = entry.get("message")
+        if not isinstance(msg, dict) or str(msg.get("role") or "") != "assistant":
+            continue
+        texts, _, _, _ = _extract_content_parts(msg.get("content"))
+        joined = "\n\n".join(texts).strip()
+        if joined:
+            return joined
+    return None
+
+
+def _is_fresh_file(path: Path, min_mtime: float | None) -> bool:
+    if min_mtime is None or min_mtime <= 0:
+        return True
+    try:
+        return path.stat().st_mtime > min_mtime
+    except OSError:
+        return False
+
+
+def extract_last_assistant_text_from_jsonl(
+    path: Path,
+    min_mtime: float | None = None,
+) -> str | None:
+    """从 pi 会话 JSONL 提取最新一轮最后一条非空 assistant 文本。"""
+    if not path.is_file():
+        return None
+    if not _is_fresh_file(path, min_mtime):
+        return None
+    try:
+        _, entries = parse_pi_jsonl(path)
+    except OSError:
+        return None
+    return extract_last_assistant_text_from_entries(entries)
+
+
+def extract_last_assistant_text(
+    session_id: str,
+    pi_dir: Path | None = None,
+    min_mtime: float | None = None,
+) -> str | None:
+    """按 session_id 从本机 pi 会话 JSONL 提取最新一轮最后一条非空 assistant 文本。"""
+    if not session_id or not session_id.strip():
+        return None
+    sid = session_id.strip()
+    resolved_dir = default_pi_agent_dir(str(pi_dir) if pi_dir is not None else None)
+    try:
+        sessions = load_sessions(resolved_dir)
+    except OSError:
+        return None
+    meta = sessions.get(sid)
+    if meta is None:
+        return None
+    return extract_last_assistant_text_from_jsonl(meta.path, min_mtime=min_mtime)
+
+
 def _safe_fence(text: str, lang: str = "text") -> str:
     max_ticks = 0
     for m in re.finditer(r"`+", text):
