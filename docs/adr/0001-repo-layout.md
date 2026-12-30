@@ -45,7 +45,8 @@ related:
 HitchMesh/
 ├── Makefile                            # 薄封装：check / test / install / uninstall / doctor（DRY_RUN=1 透传 --dry-run）
 ├── README.md                           # 项目全景、分层架构、快速开始与安装矩阵
-├── pyproject.toml                      # 可选：仅声明元数据与 hm 入口，零运行时依赖，支持 pipx install -e .
+├── pyproject.toml                      # PEP 621 元数据、hm 入口与 uv/pytest 开发依赖（运行时零依赖）
+├── uv.lock                             # uv 开发依赖锁文件
 ├── .gitignore                          # 忽略 .hm-runs/、.hc-runs/、mods/*/gpui-kit.d.ts、mods/*/*.error 等
 │
 ├── bin/

@@ -8,6 +8,8 @@ HitchMesh 是围绕 `herdr-core`（终端控制面 `hc`）与 `herdr-app`（原�
 
 ```text
 HitchMesh/
+├── pyproject.toml            # PEP 621 项目元数据、hm 入口与 uv/pytest 开发依赖（运行时零依赖）
+├── uv.lock                   # uv 依赖锁文件
 ├── bin/hm                    # 薄引导脚本（软链至 ~/.local/bin/{hm,hitchmesh}）
 ├── hitchmesh/                # 核心 Python 包（零第三方依赖）
 │   ├── cli.py                # 顶层命令行路由
@@ -89,8 +91,9 @@ make uninstall COMPONENT=hooks DRY_RUN=1
 ## 校验与测试
 
 ```bash
+uv sync      # 同步本地开发环境（.venv + pytest，运行时仍零第三方依赖）
 make check   # Python 编译、Shell 语法/shellcheck、JS 语法、herdr-app check、旧契约白名单扫描
-make test    # Python unittest 与 Herdr Mod Node 测试
+make test    # Python pytest（via uv run）与 Herdr Mod Node 测试
 ```
 
 ## 文档

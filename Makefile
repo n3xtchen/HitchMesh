@@ -1,4 +1,5 @@
 PYTHON ?= python3
+UV ?= uv
 NODE ?= node
 HERDR_APP ?= herdr-app
 MOD_DIR := mods/hitchmesh-handoff
@@ -7,13 +8,14 @@ DRY_RUN ?= 0
 COMPONENT ?=
 DRY_RUN_FLAG := $(if $(filter 1 true yes,$(DRY_RUN)),--dry-run,)
 
-.PHONY: help check test install uninstall doctor
+.PHONY: help check test coverage install uninstall doctor
 
 help:
 	@echo "Usage: make <target> [COMPONENT=cli|hooks|mods|skills] [DRY_RUN=1]"
 	@echo "Targets:"
 	@echo "  check      Syntax-check Python, shell, and Herdr mod files"
-	@echo "  test       Run Python unittest suite and Herdr mod Node tests"
+	@echo "  test       Run Python pytest suite and Herdr mod Node tests"
+	@echo "  coverage   Run Python pytest suite with line/branch coverage report"
 	@echo "  install    Install HitchMesh components via ./bin/hm install"
 	@echo "  uninstall  Uninstall HitchMesh components via ./bin/hm uninstall"
 	@echo "  doctor     Run read-only diagnostics via ./bin/hm doctor"
@@ -47,9 +49,13 @@ check:
 
 test:
 	@echo "=== Running Python tests ==="
-	@$(PYTHON) -m unittest discover -s tests -t .
+	@$(UV) run pytest
 	@echo "=== Running Node tests ==="
 	@$(NODE) --test "$(MOD_DIR)/parser.test.mjs"
+
+coverage:
+	@echo "=== Running Python tests with coverage ==="
+	@$(UV) run pytest --cov --cov-report=term-missing:skip-covered
 
 install:
 	@./bin/hm install $(COMPONENT) $(DRY_RUN_FLAG)

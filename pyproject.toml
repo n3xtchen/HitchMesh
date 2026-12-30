@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "hitchmesh"
+version = "0.1.0"
+description = "Harness and orchestrate AI agents across a zero-config mesh."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+hm = "hitchmesh.cli:main"
+hitchmesh = "hitchmesh.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-cov>=7.1.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["hitchmesh"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["-q"]
+
+[tool.coverage.run]
+source = ["hitchmesh"]
+branch = true
+# 多数用例经 subprocess 调用 bin/hm 与 Hook，需追踪子进程才能统计到真实覆盖
+patch = ["subprocess"]
+
+[tool.coverage.report]
+show_missing = true
