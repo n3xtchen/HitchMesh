@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import compat
 
@@ -49,13 +50,27 @@ _VALUE_FLAGS = frozenset(
 )
 
 
-class SelectorError(Exception):
-    """Raised when a `<task>/<role>[/<worker>]` terminal selector cannot be resolved."""
+DEFAULT_TEMPLATE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
+    "review": ("reviewer", "review"),
+    "dev": ("dev", "implementer"),
+    "fix": ("fix", "implementer"),
+    "coord": ("coordinator", "coord"),
+}
+
+_TASK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+
+class HerdrError(Exception):
+    """Raised when a Herdr (`hc` / `herdr-app`) command or validation fails."""
 
     def __init__(self, message: str, exit_code: int = 1) -> None:
         super().__init__(message)
         self.message = message
         self.exit_code = exit_code
+
+
+class SelectorError(HerdrError):
+    """Raised when a `<task>/<role>[/<worker>]` terminal selector cannot be resolved."""
 
 
 def find_hc_bin() -> str | None:
@@ -88,6 +103,255 @@ def run_hc(
         timeout=timeout,
         check=check,
     )
+
+
+def run_cmd(cmd: List[str], check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Execute a subprocess (honoring HC_BIN for `hc`) and wrap failures into HerdrError."""
+    exec_cmd = list(cmd)
+    if exec_cmd and exec_cmd[0] == "hc":
+        exec_cmd[0] = resolve_hc_bin()
+    try:
+        proc = subprocess.run(exec_cmd, capture_output=True, text=True)
+    except FileNotFoundError as exc:
+        raise HerdrError(f"Command not found: {exec_cmd[0]}", exit_code=127) from exc
+    except OSError as exc:
+        raise HerdrError(f"Failed to execute {exec_cmd[0]}: {exc}", exit_code=1) from exc
+
+    if check and proc.returncode != 0:
+        detail = (
+            proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        )
+        raise HerdrError(
+            f"{' '.join(cmd)} failed: {detail}", exit_code=proc.returncode
+        )
+    return proc
+
+
+def run_json_cmd(cmd: List[str]) -> Any:
+    """Execute a command expecting JSON output."""
+    proc = run_cmd(cmd, check=True)
+    raw = proc.stdout.strip()
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise HerdrError(
+            f"Invalid JSON from {' '.join(cmd)}: {exc}\nRaw output: {raw[:300]}",
+            exit_code=1,
+        ) from exc
+
+
+def get_caller_info(caller_id: Optional[str]) -> Dict[str, Any]:
+    """Fetch caller terminal JSON via `hc get`; returns empty dict if unavailable."""
+    if not caller_id:
+        return {}
+    try:
+        data = run_json_cmd(["hc", "get", caller_id, "--json"])
+        return data if isinstance(data, dict) else {}
+    except HerdrError:
+        return {}
+
+
+def detect_herdr_space(
+    caller_info: Dict[str, Any],
+    explicit_space: Optional[str],
+    no_space: bool,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Resolve herdr.space ID from explicit arg, caller terminal, or `herdr-app ls`."""
+    if no_space:
+        return None, None
+    if explicit_space:
+        return explicit_space, None
+
+    labels = caller_info.get("labels") or {}
+    if isinstance(labels, dict) and labels.get("herdr.space"):
+        return str(labels["herdr.space"]), None
+
+    try:
+        data = run_json_cmd(["herdr-app", "ls"])
+        spaces = data.get("spaces") if isinstance(data, dict) else None
+        if isinstance(spaces, list):
+            for sp in spaces:
+                if isinstance(sp, dict) and sp.get("active") and not sp.get("machine"):
+                    if sp.get("id"):
+                        return str(sp["id"]), None
+            for sp in spaces:
+                if isinstance(sp, dict) and sp.get("active") and sp.get("id"):
+                    return str(sp["id"]), None
+    except HerdrError as exc:
+        return None, f"Could not detect herdr.space automatically ({exc.message})"
+
+    return None, "No active herdr.space found; launching without herdr.space label"
+
+
+def _hc_run_supports_env() -> bool:
+    """Probe whether `hc run` accepts `--env` flags."""
+    try:
+        proc = run_cmd(["hc", "run", "--help"], check=False)
+    except HerdrError:
+        return False
+    if proc.returncode != 0:
+        return False
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+    return bool(re.search(r"(?:^|[\s\[,])--env(?:\s|=|,|\]|$)", combined, re.MULTILINE))
+
+
+def list_hc_template_specs() -> Tuple[Dict[str, str], Optional[str]]:
+    """Query `hc templates --json` and return `{name: command}` plus optional warning."""
+    try:
+        data = run_json_cmd(["hc", "templates", "--json"])
+    except HerdrError as exc:
+        return {}, exc.message
+
+    items = data.get("templates") if isinstance(data, dict) else data
+    specs: Dict[str, str] = {}
+    if isinstance(items, list):
+        for item in items:
+            if isinstance(item, str):
+                specs[item] = ""
+            elif isinstance(item, dict) and item.get("name"):
+                cmd = item.get("command")
+                specs[str(item["name"])] = str(cmd) if isinstance(cmd, str) else ""
+    return specs, None
+
+
+def list_hc_templates() -> Tuple[List[str], Optional[str]]:
+    """Query `hc templates --json` and return template names plus optional warning."""
+    specs, warn = list_hc_template_specs()
+    return list(specs.keys()), warn
+
+
+def match_template(
+    role: str,
+    explicit_template: Optional[str],
+    no_template: bool,
+    has_overrides: bool,
+    template_candidates: Optional[Dict[str, List[str]]] = None,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Select an hc template when eligible. Returns `(template_name, warning)`."""
+    if no_template:
+        return None, None
+    if explicit_template:
+        names, warn = list_hc_templates()
+        if names and explicit_template not in names:
+            raise HerdrError(
+                f"Template '{explicit_template}' not found in `hc templates`: {', '.join(names)}",
+                exit_code=2,
+            )
+        return explicit_template, warn
+    if has_overrides:
+        return None, None
+
+    candidates: Tuple[str, ...]
+    if template_candidates is not None and role in template_candidates:
+        candidates = tuple(template_candidates[role])
+    else:
+        candidates = DEFAULT_TEMPLATE_CANDIDATES.get(role, ())
+    if not candidates:
+        return None, None
+
+    names, warn = list_hc_templates()
+    if not names:
+        return None, warn
+    for candidate in candidates:
+        if candidate in names:
+            return candidate, None
+    return (
+        None,
+        f"No matching hc template for role '{role}' (available: {', '.join(names)})",
+    )
+
+
+def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, Any]]:
+    """Query `hc ls --json` and return enriched terminal records for *task_id*."""
+    if not _TASK_ID_RE.match(task_id):
+        raise HerdrError(
+            f"Invalid --task '{task_id}': must match {_TASK_ID_RE.pattern}",
+            exit_code=2,
+        )
+    cmd = ["hc", "ls", "--json"]
+    if include_finished:
+        cmd.insert(2, "--all")
+    data = run_json_cmd(cmd)
+    terminals = data.get("terminals") if isinstance(data, dict) else None
+    if not isinstance(terminals, list):
+        return []
+    enriched: List[Dict[str, Any]] = []
+    for t in terminals:
+        if not isinstance(t, dict):
+            continue
+        addr = t.get("address")
+        raw_labels = t.get("labels") if isinstance(t.get("labels"), dict) else None
+        if (
+            raw_labels is not None
+            and compat.get_label_str(raw_labels, compat.LABEL_TASK) != task_id
+        ):
+            continue
+        detail = get_caller_info(str(addr)) if addr else {}
+        labels = (
+            detail.get("labels")
+            if isinstance(detail.get("labels"), dict)
+            else (raw_labels or {})
+        )
+        if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
+            continue
+        status_obj = (
+            detail.get("status") if isinstance(detail.get("status"), dict) else {}
+        )
+        enriched.append(
+            {
+                "address": addr,
+                "name": t.get("name"),
+                "role": compat.get_label_str(labels, compat.LABEL_ROLE, "-"),
+                "parent": compat.get_label_str(labels, compat.LABEL_PARENT)
+                or t.get("parent")
+                or "-",
+                "state": detail.get("state") or t.get("state") or "-",
+                "status": status_obj.get("state") or t.get("status") or "-",
+                "turn": detail.get("turn")
+                if detail.get("turn") is not None
+                else t.get("turn"),
+                "first_message": detail.get("first_message"),
+                "cwd": detail.get("cwd") or t.get("cwd"),
+                "space": labels.get("herdr.space"),
+            }
+        )
+    return enriched
+
+
+def list_all_hc_terminals() -> Tuple[
+    Optional[Dict[str, Dict[str, int]]], Optional[str]
+]:
+    """Query `hc ls --all --json` and aggregate live/total terminal counts per task."""
+    try:
+        data = run_json_cmd(["hc", "ls", "--all", "--json"])
+    except HerdrError as exc:
+        return None, exc.message
+
+    terminals = data.get("terminals") if isinstance(data, dict) else None
+    if not isinstance(terminals, list):
+        return {}, None
+
+    counts: Dict[str, Dict[str, int]] = {}
+    for t in terminals:
+        if not isinstance(t, dict):
+            continue
+        labels = t.get("labels") if isinstance(t.get("labels"), dict) else None
+        if labels is None:
+            addr = t.get("address")
+            detail = get_caller_info(str(addr)) if addr else {}
+            labels = (
+                detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
+            )
+        task_id = compat.get_label_str(labels, compat.LABEL_TASK)
+        if not task_id:
+            continue
+        bucket = counts.setdefault(str(task_id), {"live": 0, "total": 0})
+        bucket["total"] += 1
+        if t.get("state") == "live":
+            bucket["live"] += 1
+    return counts, None
 
 
 def default_hc_socket_path() -> Path:

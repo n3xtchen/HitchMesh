@@ -13,7 +13,8 @@ HitchMesh/
 ├── bin/hm                    # 薄引导脚本（软链至 ~/.local/bin/{hm,hitchmesh}）
 ├── hitchmesh/                # 核心 Python 包（零第三方依赖）
 │   ├── cli.py                # 顶层命令行路由
-│   ├── orchestrator.py       # 多 Agent 任务编排（init/spawn/wait/status/cleanup/list/prune）
+│   ├── wiring.py             # 组合根：注入 Herdr 后端、Transcript 提取与可选归档钩子
+│   ├── orchestrator/         # 零外部依赖的多 Agent 编排包（ports/hooks/workspace/cli_builder/artifacts/commands）
 │   ├── herdr.py              # herdr-core (hc) 封装与 hm term 透传
 │   ├── session.py            # 终端会话 ID 查询
 │   ├── bundle.py             # 会话绑定与案例打包
@@ -91,9 +92,10 @@ make uninstall COMPONENT=hooks DRY_RUN=1
 ## 校验与测试
 
 ```bash
-uv sync      # 同步本地开发环境（.venv + pytest，运行时仍零第三方依赖）
-make check   # Python 编译、Shell 语法/shellcheck、JS 语法、herdr-app check、旧契约白名单扫描
-make test    # Python pytest（via uv run）与 Herdr Mod Node 测试
+uv sync        # 同步本地开发环境（.venv + pytest，运行时仍零第三方依赖）
+make check     # Python 编译、Shell 语法/shellcheck、JS 语法、herdr-app check、旧契约白名单扫描
+make test      # Python pytest（via uv run）与 Herdr Mod Node 测试
+make coverage  # 运行 pytest 覆盖率统计（含子进程追踪）
 ```
 
 ## 文档
@@ -105,3 +107,4 @@ make test    # Python pytest（via uv run）与 Herdr Mod Node 测试
 - [ADR-0003：基于 herdr-core 托管交互式终端作为唯一编排底座](docs/adr/0003-herdr-core-runtime.md)
 - [ADR-0004：单通道等待与文件元信息、原生终态字段校验](docs/adr/0004-single-channel-wait.md)
 - [ADR-0005：只读 review 经 CLI 结束 Hook 自动落盘与三级兜底](docs/adr/0005-review-hook-auto-dump.md)
+- [ADR-0006：编排核心零依赖模块化拆分与组合根架构](docs/adr/0006-orchestrator-modularization.md)

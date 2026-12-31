@@ -91,9 +91,19 @@ L1 在 `max_rounds` 上限内自主迭代，仅在以下 4 类情况暂停并向
     "mirror_ledger": true,
     "sweep_idle_minutes": 30,
     "spool_keep_days": 14
+  },
+  "features": {
+    "archive": false,
+    "transcript_extract": true
   }
 }
 ```
+
+可选功能环境变量覆写：
+
+- `HM_ARCHIVE=1/0` 与 `HM_NO_ARCHIVE=1`（强制关闭优先）：控制生命周期归档软钩子开关（`features.archive` 默认 `false`）。
+- `HM_TRANSCRIPT_EXTRACT=1/0`：控制只读 `review` Tier-2 Session Transcript 提取开关（`features.transcript_extract` 默认 `true`）。
+- `HM_DISABLED_ADAPTERS`：逗号分隔禁用指定 Adapter（如 `agy,pi`），禁用后跳过对应会话提取并自动退回终端抓屏。
 
 ### `--extra-arg` 透传
 
@@ -108,7 +118,7 @@ hm spawn \
 
 启动策略按优先级执行：
 
-1. **模板优先**：未覆写 CLI/模型/推理参数，且本机 `hm term templates` 存在匹配模板（`review` → `reviewer`/`review`，`dev`/`fix` → `implementer`/`dev`/`fix`，`coord` → `coordinator`/`coord`）时优先使用模板。
+1. **模板优先**：未覆写 CLI/模型/推理/`--mode`/`--no-session`/`--extra-arg` 参数，且本机 `hm term templates` 存在匹配模板（`review` → `reviewer`/`review`，`dev`/`fix` → `implementer`/`dev`/`fix`，`coord` → `coordinator`/`coord`）时优先使用模板。
 2. **CLI 安全参数组装**：无匹配模板或指定覆写时，由 `hm spawn` 按 CLI 自动组装交互式参数：
     - `agy`：只读角色自动带 `--mode plan`，支持 `--model`、`--effort`，以 `-i` 传入首条指令。
     - `pi`：默认持久化会话（需临时不落盘时显式传 `--no-session`），只读角色自动带 `--exclude-tools edit,write`，支持 `--provider`、`--model`、`--thinking`，通过 `@file` 附加长指令。
@@ -130,7 +140,7 @@ hm spawn \
 | `meta.json` | `hm init` | 任务元信息（`task_id`、`scope`、`project`、`repo_root`、`workdir`、`created_at`），供 `hm list` / `hm prune` 识别归属与生命周期 |
 | `task.md` | L0 | 冻结后的任务目标、允许修改范围与排除项、验收命令、最大轮次、约束边界与实际 `runtime_dir` |
 | `dev-r<N>.md` | `dev` | 第 N 轮改动文件清单、核心变更说明、实际验证命令与输出 |
-| `review-r<N>.md` | `coord` 代写（由 `hm wait --capture-review` 采集） | 第 N 轮按 `P0`/`P1`/`P2` 分级的发现、上轮问题复核结论、是否放行 |
+| `review-r<N>.md` | CLI 结束 Hook 自动落盘（主路径）或 `hm wait --capture-review` 兜底代写 | 第 N 轮按 `P0`/`P1`/`P2` 分级的发现、上轮问题复核结论、是否放行 |
 | `final.md` | `coord` | 汇总报告：必填 `status` 与 `retro_recommended` 字段、各轮状态、最终改动清单、验证证据、遗留项与人工决策建议 |
 
 ### 单通道等待与原生字段校验协议（ADR-004）
@@ -141,7 +151,7 @@ hm spawn \
     - `mtime` 新鲜度检查（默认优先取同目录 `<role>-prompt-r<N>.md` 的 `mtime`，其次终端创建时间或 `wait` 开始时刻；可通过 `--since` 显式指定或 `--since 0` 关闭）；
     - 原生终态字段轻量校验（`--profile auto|dev|review|final|none`）：`dev` 校验包含验证/测试结果证据，`review` 校验包含 `PASS`/`FAIL`/`CHANGES_REQUESTED`/`APPROVE`，`final` 校验包含 `status` 与 `retro_recommended`；**严禁依赖任何人工 HTML 尾标**。
 - **`blocked (auth)` 去抖**：启动初期 `--auth-grace` 窗口（默认 `15` 秒，`0` 关闭）内对瞬态 `auth`/`OAuth` 握手阻塞自动去抖重试；超期或非 `auth` 的 `blocked`（如 `permission`/`question`）立即非 0 失败并透传详情。
-- **只读 `review` 终端采集**：严格只读模式下的 `review` 不主动调用写文件工具，直接在终端输出完整 Markdown 报告；`hm wait --capture-review --read-lines 700`（建议区间 `600`–`800`）在停稳后采集输出、提取最后一份评审报告、校验结论字段并原子写入 `review-r<N>.md`。
+- **只读 `review` 自动落盘与三级兜底（ADR-0005）**：严格只读模式下的 `review` 不主动调用写文件工具，直接在终端输出完整 Markdown 报告；已安装 Hook/Extension 的 CLI（`agy` `Stop`、`pi` `agent_end`）在轮次结束时自动原子落盘至 `review-r<N>.md`，`hm wait --capture-review --read-lines 700`（建议区间 `600`–`800`）停稳后按「磁盘新鲜产物（`disk`）→ Session Transcript 结构化提取（`session_transcript`）→ `hc read` 终端抓屏（`terminal_read`）」三级顺序收敛并记录于 `checks.capture_source`（当 `features.transcript_extract: false`、`HM_TRANSCRIPT_EXTRACT=0` 或 `HM_DISABLED_ADAPTERS` 禁用对应 agent 时自动跳过 Tier-2 退回终端抓屏；校验失败绝不覆写坏文件）。
 - **禁止 `hm term keys` 代批弹窗**：`coord` 严禁使用 `hm term keys` 替 L2 批准写文件或越权命令弹窗；异常时先用 `hm term read <target>` 诊断。
 
 ## 6. 终端复用、Herdr 可见性与收尾
@@ -153,7 +163,7 @@ hm spawn \
     - `hm.task=<task-id>`
     - `hm.role=coord|dev|review|fix`
     - `hm.parent=<parent_id>`
-- **保留优先**：达标汇报 L0 后默认保留活终端，方便人类随时 `hm term attach` 接管或追问；仅在 L0/用户确认收尾后，执行 `hm cleanup` 并清理 `<run_dir>`；`hm init`、`hm spawn` 与 `hm cleanup` 会通过非阻断软钩子联动 `hm bundle` 与 `hm case` 完成任务登记、会话 `bind` 与清理前异步归档（可用 `--no-archive` 或 `HM_NO_ARCHIVE=1` 跳过）。
+- **保留优先**：达标汇报 L0 后默认保留活终端，方便人类随时 `hm term attach` 接管或追问；仅在 L0/用户确认收尾后，执行 `hm cleanup` 并清理 `<run_dir>`；`hm init`、`hm spawn` 与 `hm cleanup` 的归档软钩子（联动 `hm bundle` 与 `hm case` 完成任务登记、会话 `bind` 与清理前异步归档）为 **opt-in（默认关闭）**，仅当 `config.json` 配置了 `case_store` 节、`features.archive: true` 或 `HM_ARCHIVE=1` 时自动启用，可通过 `features.archive: false`、`HM_ARCHIVE=0`、`HM_NO_ARCHIVE=1` 或 `hm cleanup --no-archive` 关闭；缺少可选模块时静默告警并跳过，不阻塞核心编排。
 
 ## 7. `hm` 命令速查
 

@@ -88,7 +88,7 @@ hm doctor
 - `~/.gemini/config/hooks.json` 为合法 JSON，存在 `hitchmesh-session` 分组、目标脚本存在且可执行，且无 `hc-session` 残留分组。
 - `~/.pi/agent/extensions/hm-session.ts` 存在，无旧 `hc-session.ts` 残留。
 - `~/.config/herdr-app/mods/hitchmesh-handoff` 与 `~/.agents/skills/{hitchmesh,task-retro}` 软链有效且指向当前仓库，无 `subagent-handoff` / `hc-subagent` 残留软链。
-- 统一配置文件语法合法、无未知顶层键；若检测到仍在使用的旧环境变量或存活的旧 `hc.*` 标签终端，输出告警并标明位置。
+- 统一配置文件语法合法、无未知顶层键（允许顶层键：`orchestrator`、`case_store`、`features`）；若检测到仍在使用的旧环境变量或存活的旧 `hc.*` 标签终端，输出告警并标明位置。
 
 ## 5. 回滚方法
 
@@ -112,6 +112,6 @@ hm doctor
 
 ## 6. 兼容窗口常见问题
 
-- **迁移后仍有旧任务在运行**：新 `hm status`、`hm prune`、`hm bundle` 与 `hitchmesh-handoff` Mod 在兼容窗口内均会读取 `hc.*` 标签与 `.hc-runs/` 目录，旧任务可正常收尾；新发起的任务全部写入 `hm.*` 与 `.hm-runs/`。
+- **迁移后仍有旧任务在运行**：`hm status` 与 `hm prune` 仍通过 `herdr.py` 兼容存活的 `hc.*` 标签终端，但编排核心的运行目录扫描已收口至 `.hm-runs/`（旧 `.hc-runs/` 目录由 `hm bundle`、`hm case` 与 `hitchmesh-handoff` Mod 继续读兼容，或在编排命令中以 `--run-dir` 显式指定）；新发起的任务全部写入 `hm.*` 与 `.hm-runs/`。
 - **拉取旧远端案例**：`hm case pull` 与 `hm case ledger` 永久兼容旧 `case.json` 中的 `hc_subagent` 字段，无需重写远端历史压缩包。
-- **Shell 配置文件中残留 `HC_SUBAGENT_*` 变量**：兼容窗口内仍会生效并在 stderr 输出一次弃用告警，按提示替换为对应的 `HM_*` 变量即可（完整映射见 [ADR-0002](adr/0002-naming-and-contracts.md) 第 4 节）。
+- **Shell 配置文件中残留 `HC_SUBAGENT_*` 变量**：编排核心命令（`hm init` / `spawn` / `wait` / `status` / `cleanup` / `list` / `prune`）已切换为严格读取 `HM_*` 变量，不再回退 `HC_SUBAGENT_*`；旧 `HC_SUBAGENT_*` 兼容回退仅在 `config.py`（如 `HM_CONFIG` / `HM_NO_ARCHIVE`）、`bundle`/`case_store` 与 `hm doctor` 检测中保留并在 stderr 输出弃用告警，迁移后应及时切换为对应的 `HM_*` 变量（完整映射见 [ADR-0002](adr/0002-naming-and-contracts.md) 第 4 节）。

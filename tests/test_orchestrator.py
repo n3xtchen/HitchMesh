@@ -14,7 +14,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
-from hitchmesh import orchestrator as hc
+from hitchmesh import adapters, herdr, orchestrator as hc, session, wiring
+
+
+def setUpModule() -> None:
+    wiring.configure_default_orchestrator()
 
 
 def _cp(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.CompletedProcess:
@@ -62,8 +66,8 @@ class TestWaitSuccessAndProfiles(unittest.TestCase):
         )
         wait_resp = json.dumps({"state": "live", "status": {"state": "idle"}})
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hc.role": "dev"}}),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=wait_resp)) as m_cmd,
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "dev"}}),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=wait_resp)) as m_cmd,
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -97,8 +101,8 @@ class TestWaitSuccessAndProfiles(unittest.TestCase):
         )
         wait_resp = json.dumps({"state": "live", "status": {"state": "done"}})
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=wait_resp)),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=wait_resp)),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -130,8 +134,8 @@ class TestWaitSuccessAndProfiles(unittest.TestCase):
         p = self._write("review-r1.md", original, mtime=1020.0)
         wait_resp = json.dumps({"state": "live", "status": {"state": "idle"}})
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hc.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=wait_resp)) as m_cmd,
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=wait_resp)) as m_cmd,
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -157,8 +161,8 @@ class TestWaitSuccessAndProfiles(unittest.TestCase):
         self._write("note.txt", "x" * 120, mtime=1500.0)
         wait_resp = json.dumps({"state": "live", "status": {"state": "idle"}})
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=wait_resp)),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=wait_resp)),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -202,8 +206,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
 
     def test_missing_artifact_fails(self) -> None:
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -224,8 +228,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
     def test_too_small_artifact_fails(self) -> None:
         self._write("dev-r1.md", "## 实际验证\n- pytest: PASS\n", mtime=2000.0)
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -256,8 +260,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
             mtime=1500.0,
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -282,8 +286,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
             mtime=2000.0,
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -310,8 +314,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
             mtime=2000.0,
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -337,8 +341,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
             mtime=2000.0,
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc2, out2, _ = _run_wait_cli(
                 [
@@ -364,8 +368,8 @@ class TestWaitArtifactFailures(unittest.TestCase):
             mtime=2000.0,
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=self._idle_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=self._idle_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -432,8 +436,8 @@ class TestWaitTerminalStatesAndAuthGrace(unittest.TestCase):
         for label, proc, expected_reason in cases:
             with self.subTest(label=label):
                 with (
-                    mock.patch.object(hc, "get_caller_info", return_value={}),
-                    mock.patch.object(hc, "run_cmd", return_value=proc),
+                    mock.patch.object(herdr, "get_caller_info", return_value={}),
+                    mock.patch.object(herdr, "run_cmd", return_value=proc),
                 ):
                     rc, out, _ = _run_wait_cli(["--terminal", "t1", "--json"])
                 self.assertEqual(rc, 1)
@@ -456,8 +460,8 @@ class TestWaitTerminalStatesAndAuthGrace(unittest.TestCase):
         ]
         mono_values = iter([100.0, 100.0, 102.0, 105.0, 105.0])
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", side_effect=responses),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", side_effect=responses),
             mock.patch.object(hc.time, "monotonic", side_effect=lambda: next(mono_values)),
             mock.patch.object(hc.time, "sleep") as m_sleep,
         ):
@@ -482,8 +486,8 @@ class TestWaitTerminalStatesAndAuthGrace(unittest.TestCase):
         # Start at 100.0 (grace deadline 115.0); first check is at 120.0 (expired).
         mono_values = iter([100.0, 100.0, 120.0])
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", return_value=auth_proc),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", return_value=auth_proc),
             mock.patch.object(hc.time, "monotonic", side_effect=lambda: next(mono_values)),
         ):
             rc, out, _ = _run_wait_cli(
@@ -528,8 +532,8 @@ class TestWaitCaptureAndTargetResolution(unittest.TestCase):
             raise AssertionError(f"Unexpected cmd: {cmd}")
 
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hc.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", side_effect=fake_run_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -562,8 +566,8 @@ class TestWaitCaptureAndTargetResolution(unittest.TestCase):
             return wait_proc if cmd[:2] == ["hc", "wait"] else read_proc
 
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hc.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", side_effect=fake_run_cmd),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -587,7 +591,7 @@ class TestWaitCaptureAndTargetResolution(unittest.TestCase):
             {"address": "t1", "role": "dev", "state": "live"},
             {"address": "t2", "role": "review", "state": "live"},
         ]
-        with mock.patch.object(hc, "list_task_terminals", return_value=fake_terms):
+        with mock.patch.object(herdr, "list_task_terminals", return_value=fake_terms):
             rc, _, err = _run_wait_cli(["--task", "demo", "--run-dir", str(self.run_dir)])
         self.assertEqual(rc, 2)
         self.assertIn("Multiple live terminals", err)
@@ -599,9 +603,9 @@ class TestWaitCaptureAndTargetResolution(unittest.TestCase):
         ]
         wait_proc = _cp(stdout=json.dumps({"state": "live", "status": {"state": "idle"}}))
         with (
-            mock.patch.object(hc, "list_task_terminals", return_value=fake_terms),
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", return_value=wait_proc),
+            mock.patch.object(herdr, "list_task_terminals", return_value=fake_terms),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", return_value=wait_proc),
         ):
             rc, out, _ = _run_wait_cli(
                 ["--task", "demo", "--role", "dev", "--run-dir", str(self.run_dir), "--json"]
@@ -644,12 +648,12 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
         hc_get = {
             "state": "live",
             "created_ms": 1900000,
-            "labels": {"hc.role": "dev"},
+            "labels": {"hm.role": "dev"},
             "status": {"app": "agy", "msg": "ready", "state": "done", "title": "done"},
         }
         with (
-            mock.patch.object(hc, "get_caller_info", return_value=hc_get),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=flat_wait)),
+            mock.patch.object(herdr, "get_caller_info", return_value=hc_get),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=flat_wait)),
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -683,8 +687,8 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
             }
         )
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "run_cmd", return_value=_cp(stdout=flat_exit)),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "run_cmd", return_value=_cp(stdout=flat_exit)),
         ):
             rc, out, _ = _run_wait_cli(["--terminal", "t13g", "--json"])
         self.assertEqual(rc, 1)
@@ -736,8 +740,8 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
         ]
         mono_values = iter([100.0, 100.0, 102.0, 104.0, 104.0])
         with (
-            mock.patch.object(hc, "get_caller_info", side_effect=get_responses),
-            mock.patch.object(hc, "run_cmd", side_effect=wait_responses),
+            mock.patch.object(herdr, "get_caller_info", side_effect=get_responses),
+            mock.patch.object(herdr, "run_cmd", side_effect=wait_responses),
             mock.patch.object(hc.time, "monotonic", side_effect=lambda: next(mono_values)),
             mock.patch.object(hc.time, "sleep") as m_sleep,
         ):
@@ -773,8 +777,8 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
             },
         ]
         with (
-            mock.patch.object(hc, "get_caller_info", side_effect=get_responses),
-            mock.patch.object(hc, "run_cmd", return_value=flat_blocked),
+            mock.patch.object(herdr, "get_caller_info", side_effect=get_responses),
+            mock.patch.object(herdr, "run_cmd", return_value=flat_blocked),
         ):
             rc, out, _ = _run_wait_cli(["--terminal", "tperm", "--json"])
         self.assertEqual(rc, 1)
@@ -792,12 +796,12 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
         target = self.run_dir / "review-r1.md"
         with (
             mock.patch.object(
-                hc,
+                herdr,
                 "get_caller_info",
-                return_value={"state": "live", "labels": {"hc.role": "review"}},
+                return_value={"state": "live", "labels": {"hm.role": "review"}},
             ),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 side_effect=[
                     _cp(stdout=json.dumps({"reason": "status", "status": "done"})),
@@ -835,12 +839,12 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
         target = self.run_dir / "review-r2.md"
         with (
             mock.patch.object(
-                hc,
+                herdr,
                 "get_caller_info",
-                return_value={"state": "live", "labels": {"hc.role": "review"}},
+                return_value={"state": "live", "labels": {"hm.role": "review"}},
             ),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 side_effect=[
                     _cp(stdout=json.dumps({"reason": "status", "status": "done"})),
@@ -903,12 +907,12 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
     def test_capture_without_expect_does_not_mark_captured_on_failure(self) -> None:
         with (
             mock.patch.object(
-                hc,
+                herdr,
                 "get_caller_info",
-                return_value={"state": "live", "labels": {"hc.role": "review"}},
+                return_value={"state": "live", "labels": {"hm.role": "review"}},
             ),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 side_effect=[
                     _cp(stdout=json.dumps({"reason": "status", "status": "idle"})),
@@ -940,7 +944,7 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
         mono_values = iter([100.0, 100.0, 101.0, 102.5])
         with (
             mock.patch.object(
-                hc,
+                herdr,
                 "get_caller_info",
                 side_effect=[
                     {"state": "live"},
@@ -948,7 +952,7 @@ class TestRound2ProtocolAndHardening(unittest.TestCase):
                 ],
             ),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 return_value=_cp(
                     stdout=json.dumps({"reason": "status", "status": "blocked"})
@@ -975,9 +979,9 @@ class TestRegressions(unittest.TestCase):
             out = io.StringIO()
             with (
                 redirect_stdout(out),
-                mock.patch.dict(os.environ, {"HC_SUBAGENT_INDEX_PATH": str(index_file)}),
-                mock.patch.object(hc, "soft_register_task"),
-                mock.patch.object(hc, "collect_hitchmesh_version", return_value={"commit": "abc"}),
+                mock.patch.dict(os.environ, {"HM_INDEX_PATH": str(index_file)}),
+                mock.patch.object(wiring, "soft_register_task"),
+                mock.patch.object(hc.workspace, "collect_hitchmesh_version", return_value={"commit": "abc"}),
             ):
                 rc = hc.main(
                     [
@@ -1047,16 +1051,16 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
 
     def test_init_spawn_wait_final_cleanup_lifecycle(self) -> None:
         env = {
-            "HC_SUBAGENT_INDEX_PATH": str(self.index_file),
-            "HC_SUBAGENT_RUN_DIR": str(self.run_dir),
-            "HC_SUBAGENT_NO_ARCHIVE": "1",
+            "HM_INDEX_PATH": str(self.index_file),
+            "HM_RUN_DIR": str(self.run_dir),
+            "HM_NO_ARCHIVE": "1",
         }
         with mock.patch.dict(os.environ, env):
             # 1. init -> status=running
             out = io.StringIO()
             with (
                 redirect_stdout(out),
-                mock.patch.object(hc, "collect_hitchmesh_version", return_value={"commit": "abc"}),
+                mock.patch.object(hc.workspace, "collect_hitchmesh_version", return_value={"commit": "abc"}),
             ):
                 rc = hc.main(
                     [
@@ -1079,15 +1083,15 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
             out = io.StringIO()
             with (
                 redirect_stdout(out),
-                mock.patch.object(hc, "detect_herdr_space", return_value=("sp1", None)),
-                mock.patch.object(hc, "match_template", return_value=(None, None)),
+                mock.patch.object(herdr, "detect_herdr_space", return_value=("sp1", None)),
+                mock.patch.object(herdr, "match_template", return_value=(None, None)),
                 mock.patch.object(
-                    hc,
+                    herdr,
                     "run_json_cmd",
                     return_value={"address": "t-rev", "state": "live", "first_message": {"sent": True}},
                 ),
                 mock.patch.object(
-                    hc,
+                    herdr,
                     "get_caller_info",
                     return_value={"address": "t-rev", "state": "live", "first_message": {"sent": True}},
                 ),
@@ -1129,9 +1133,9 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
                 encoding="utf-8",
             )
             with (
-                mock.patch.object(hc, "get_caller_info", return_value={"state": "live"}),
+                mock.patch.object(herdr, "get_caller_info", return_value={"state": "live"}),
                 mock.patch.object(
-                    hc,
+                    herdr,
                     "run_cmd",
                     return_value=_cp(stdout=json.dumps({"state": "live", "status": {"state": "done"}})),
                 ),
@@ -1159,7 +1163,7 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
             out = io.StringIO()
             with (
                 redirect_stdout(out),
-                mock.patch.object(hc, "list_task_terminals", return_value=[]),
+                mock.patch.object(herdr, "list_task_terminals", return_value=[]),
             ):
                 rc = hc.main(["cleanup", "--task", "idx-demo", "--clean-dir", "--json"])
             self.assertEqual(rc, 0)
@@ -1194,8 +1198,8 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
             encoding="utf-8",
         )
         with (
-            mock.patch.dict(os.environ, {"HC_SUBAGENT_INDEX_PATH": str(self.index_file)}),
-            mock.patch.object(hc, "list_all_hc_terminals", return_value=({}, None)),
+            mock.patch.dict(os.environ, {"HM_INDEX_PATH": str(self.index_file)}),
+            mock.patch.object(herdr, "list_all_hc_terminals", return_value=({}, None)),
             redirect_stdout(io.StringIO()),
         ):
             rc = hc.main(["prune", "--runs-root", str(runs_root), "--older-than", "1", "--json"])
@@ -1209,11 +1213,11 @@ class TestGlobalIndexAndMetaBackfill(unittest.TestCase):
         with (
             mock.patch.dict(
                 os.environ,
-                {"HC_SUBAGENT_INDEX_PATH": str(self.index_file), "HC_SUBAGENT_NO_ARCHIVE": "1"},
+                {"HM_INDEX_PATH": str(self.index_file), "HM_NO_ARCHIVE": "1"},
             ),
             redirect_stdout(io.StringIO()),
             redirect_stderr(err),
-            mock.patch.object(hc, "collect_hitchmesh_version", return_value={}),
+            mock.patch.object(hc.workspace, "collect_hitchmesh_version", return_value={}),
         ):
             rc = hc.main(
                 ["init", "--task", "still-works", "--run-dir", str(self.root / "r2"), "--json"]
@@ -1251,10 +1255,10 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         with (
             redirect_stdout(out),
             redirect_stderr(err),
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "list_hc_templates", return_value=(list(specs.keys()), None)),
-            mock.patch.object(hc, "list_hc_template_specs", return_value=(specs, None)),
-            mock.patch.object(hc, "_hc_run_supports_env", return_value=hc_supports_env),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "list_hc_templates", return_value=(list(specs.keys()), None)),
+            mock.patch.object(herdr, "list_hc_template_specs", return_value=(specs, None)),
+            mock.patch.object(herdr, "_hc_run_supports_env", return_value=hc_supports_env),
         ):
             rc = hc.main(["spawn", "--config", str(self.cfg_path), "--dry-run", "--json", *argv])
         return rc, out.getvalue(), err.getvalue()
@@ -1469,17 +1473,17 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         out = io.StringIO()
         with (
             redirect_stdout(out),
-            mock.patch.object(hc, "get_caller_info", return_value={}),
-            mock.patch.object(hc, "list_hc_templates", return_value=([], None)),
-            mock.patch.object(hc, "_hc_run_supports_env", return_value=False),
+            mock.patch.object(herdr, "get_caller_info", return_value={}),
+            mock.patch.object(herdr, "list_hc_templates", return_value=([], None)),
+            mock.patch.object(herdr, "_hc_run_supports_env", return_value=False),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_json_cmd",
                 return_value={"address": "t-rev9", "state": "live", "first_message": {"sent": True}},
             ),
-            mock.patch.object(hc, "upsert_run_index"),
-            mock.patch.object(hc, "soft_register_task"),
-            mock.patch.object(hc, "soft_bind_task"),
+            mock.patch.object(hc.workspace, "upsert_run_index"),
+            mock.patch.object(wiring, "soft_register_task"),
+            mock.patch.object(wiring, "soft_bind_task"),
         ):
             rc = hc.main(
                 [
@@ -1514,18 +1518,18 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
 
     def test_hc_run_supports_env_probing(self) -> None:
         with mock.patch.object(
-            hc, "run_cmd", return_value=_cp(stdout="Usage: hc run [--env KEY=VAL] ...", returncode=0)
+            herdr, "run_cmd", return_value=_cp(stdout="Usage: hc run [--env KEY=VAL] ...", returncode=0)
         ):
-            self.assertTrue(hc._hc_run_supports_env())
+            self.assertTrue(herdr._hc_run_supports_env())
         with mock.patch.object(
-            hc, "run_cmd", return_value=_cp(stdout="Usage: hc run [--bg] [--label K=V]", returncode=0)
+            herdr, "run_cmd", return_value=_cp(stdout="Usage: hc run [--bg] [--label K=V]", returncode=0)
         ):
-            self.assertFalse(hc._hc_run_supports_env())
+            self.assertFalse(herdr._hc_run_supports_env())
         # Non-zero exit code must return False even if stderr mentions --env
         with mock.patch.object(
-            hc, "run_cmd", return_value=_cp(stderr="error: unknown flag --env", returncode=2)
+            herdr, "run_cmd", return_value=_cp(stderr="error: unknown flag --env", returncode=2)
         ):
-            self.assertFalse(hc._hc_run_supports_env())
+            self.assertFalse(herdr._hc_run_supports_env())
 
     def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_freshness(self) -> None:
         idle_resp = _cp(stdout=json.dumps({"state": "live", "status": {"state": "idle"}}))
@@ -1550,18 +1554,18 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
 
         with (
             mock.patch.object(
-                hc,
+                herdr,
                 "get_caller_info",
                 return_value={"address": "t18w", "state": "live", "labels": {"hm.role": "review"}},
             ),
-            mock.patch.object(hc, "run_cmd", side_effect=fake_run_cmd),
+            mock.patch.object(herdr, "run_cmd", side_effect=fake_run_cmd),
             mock.patch.object(
-                hc.session,
+                session,
                 "validate_record",
                 return_value=({"agent": "agy", "session_id": "conv-r2"}, ""),
             ) as m_val,
             mock.patch.object(
-                hc.agy_extract,
+                adapters.get_adapter("agy"),
                 "extract_last_assistant_text",
                 return_value=valid_r2,
             ) as m_ext,
@@ -1603,9 +1607,9 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         p1.write_text(valid_report, encoding="utf-8")
         os.utime(p1, (2000.0, 2000.0))
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd,
-            mock.patch.object(hc.session, "validate_record") as m_sess,
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd,
+            mock.patch.object(session, "validate_record") as m_sess,
         ):
             rc, out, _ = _run_wait_cli(
                 [
@@ -1630,15 +1634,15 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         # Tier 2 (agy): Missing disk file -> extracts from agy session transcript, hc read NOT called
         p1.unlink()
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd2,
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd2,
             mock.patch.object(
-                hc.session,
+                session,
                 "validate_record",
                 return_value=({"agent": "agy", "session_id": "conv-123"}, ""),
             ),
             mock.patch.object(
-                hc.agy_extract,
+                adapters.get_adapter("agy"),
                 "extract_last_assistant_text",
                 return_value=valid_report,
             ),
@@ -1667,15 +1671,15 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         # Tier 2 (pi): Missing disk file -> extracts from pi session transcript
         p1.unlink()
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-            mock.patch.object(hc, "run_cmd", return_value=idle_resp) as m_cmd_pi,
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd_pi,
             mock.patch.object(
-                hc.session,
+                session,
                 "validate_record",
                 return_value=({"agent": "pi", "session_id": "pi-sess-456"}, ""),
             ),
             mock.patch.object(
-                hc.pi_extract,
+                adapters.get_adapter("pi"),
                 "extract_last_assistant_text",
                 return_value=valid_report,
             ),
@@ -1702,19 +1706,19 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         # Tier 3 fallback: invalid transcript (missing verdict) does NOT write, falls back to hc read
         p1.unlink()
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 side_effect=[idle_resp, _cp(stdout=valid_report)],
             ) as m_cmd3,
             mock.patch.object(
-                hc.session,
+                session,
                 "validate_record",
                 return_value=({"agent": "agy", "session_id": "conv-bad"}, ""),
             ),
             mock.patch.object(
-                hc.agy_extract,
+                adapters.get_adapter("agy"),
                 "extract_last_assistant_text",
                 return_value="Incomplete draft without verdict line " * 5,
             ),
@@ -1744,14 +1748,14 @@ class TestReviewHookSpawnAndThreeTierWait(unittest.TestCase):
         p1.write_text(stale_content, encoding="utf-8")
         os.utime(p1, (500.0, 500.0))
         with (
-            mock.patch.object(hc, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
+            mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
             mock.patch.object(
-                hc,
+                herdr,
                 "run_cmd",
                 side_effect=[idle_resp, _cp(stdout="still invalid without verdict " * 5)],
             ),
             mock.patch.object(
-                hc.session,
+                session,
                 "validate_record",
                 return_value=(None, "no session record"),
             ),

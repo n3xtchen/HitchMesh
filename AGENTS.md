@@ -15,6 +15,12 @@
 - 运行覆盖率：`make coverage`（内部执行 `uv run pytest --cov`，配置见 `pyproject.toml` 的 `[tool.coverage.*]`，含子进程追踪）
 - 运行静态检查：`make check`（Python 编译、Shell 语法/shellcheck、JS 语法、`herdr-app check`、旧契约白名单扫描）
 
+## 架构与模块边界约束
+
+- **编排核心零外部依赖**：`hitchmesh/orchestrator/` 严禁导入任何同级 `hitchmesh.*` 模块（仅允许 Python 标准库与 `hitchmesh.orchestrator.*`），由 `tests/test_optional_deps.py` 的子进程隔离测试强制校验。
+- **依赖倒置与组合根注入**：编排核心对终端控制面、Session Transcript 提取与归档生命周期的外部依赖，统一通过 `orchestrator/ports.py`（`TerminalBackend`、`TranscriptProvider`）与 `orchestrator/hooks.py`（`LifecycleHook`）声明端口，并在组合根 `hitchmesh/wiring.py` 中装配（`configure_default_orchestrator()`）；可选模块（`bundle`、`case_store`、各 Adapter）按需懒加载并在缺失时告警降级，不得阻塞核心编排。
+- **状态并发锁与安全删除守卫**：修改 `meta.json` 或全局 `index.json` 必须经 `hitchmesh/orchestrator/workspace.py` 的 `_file_lock`（`fcntl.flock` 排他锁）与 `common._atomic_write_text` 原子写入；删除任何运行目录前必须经过 `assert_safe_rmtree_target` 守卫（禁止删除系统/容器目录、含 `.git` 目录以及缺少 `meta.json`/`task.md` 标记的非受管自定义目录）。
+
 ## 测试编写约定
 
 - 存量不动，增量用 `pytest`：既有 `unittest.TestCase` 测试保留原样（`pytest` 原生兼容），不做无意义的批量重写。
@@ -26,4 +32,10 @@
 ## 相关文档
 
 - [README.md](README.md)
+- [系统架构与路径规范](docs/architecture.md)
 - [ADR-0001：仓库目录重设计与包化架构](docs/adr/0001-repo-layout.md)
+- [ADR-0002：命名体系、契约边界与兼容窗口](docs/adr/0002-naming-and-contracts.md)
+- [ADR-0003：基于 herdr-core 托管交互式终端作为唯一编排底座](docs/adr/0003-herdr-core-runtime.md)
+- [ADR-0004：单通道等待与文件元信息、原生终态字段校验](docs/adr/0004-single-channel-wait.md)
+- [ADR-0005：只读 review 经 CLI 结束 Hook 自动落盘与三级兜底](docs/adr/0005-review-hook-auto-dump.md)
+- [ADR-0006：编排核心零依赖模块化拆分与组合根架构](docs/adr/0006-orchestrator-modularization.md)

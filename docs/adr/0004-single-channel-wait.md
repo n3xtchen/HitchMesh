@@ -54,4 +54,4 @@ related:
 ## 5. 影响与约束
 
 - `skills/hitchmesh/SKILL.md` 与 `skills/hitchmesh/references/role-prompts.md` 必须与本契约保持一致：L2 提示词禁止要求回发 `hm term send`，`coord` 与 L0 统一通过 `hm wait` 收敛子任务。
-- 新增角色或调整报告模板时，需同步维护 `hitchmesh/orchestrator.py` 中的原生字段校验规则与 `tests/` 对应单元测试。
+- 新增角色或调整报告模板时，需同步维护 `hitchmesh/orchestrator/artifacts.py`（`validate_artifact_content`）中的原生字段校验规则与 `tests/` 对应单元测试。

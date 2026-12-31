@@ -272,7 +272,7 @@ def legacy_case_store_config_path(xdg_config_home: Path) -> Path:
     return xdg_config_home / "hc-case-store" / "config.json"
 
 
-UNIFIED_CONFIG_SECTIONS: tuple[str, ...] = ("orchestrator", "case_store")
+UNIFIED_CONFIG_SECTIONS: tuple[str, ...] = ("orchestrator", "case_store", "features")
 
 
 LEGACY_SECTION_ENV_MAP: dict[str, str] = {

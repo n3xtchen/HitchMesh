@@ -6,6 +6,7 @@ related:
   - docs/adr/0001-repo-layout.md
   - docs/adr/0002-naming-and-contracts.md
   - docs/adr/0004-single-channel-wait.md
+  - docs/adr/0006-orchestrator-modularization.md
   - docs/architecture.md
 ---
 
@@ -18,7 +19,7 @@ related:
 | 底层终端控制面 | 统一托管于 `herdr-core`（`hc`），通过 `hm term` 与 `hitchmesh/herdr.py` 封装 |
 | 交互形态 | 仅允许持久化交互式终端会话，禁用无头单次模式与嵌套 `tmux` |
 | 状态观测与接管 | 依赖 `herdr-core` 的 `OSC 7501` 状态上报与 `attach` 实时接管能力 |
-| 跨 Agent 编排 | 通过 `hitchmesh/adapters/` 与角色模板收口不同 CLI 的只读、推理与模型参数 |
+| 跨 Agent 编排 | 通过 `hitchmesh/orchestrator/cli_builder.py` 与角色模板收口不同 CLI 的只读、推理与模型参数（`hitchmesh/adapters/` 负责运行时会话接入与离线提取） |
 
 ## 1. 背景与痛点
 
@@ -39,7 +40,7 @@ related:
 
 ## 3. 决策与理由
 
-选用 `herdr-core` 作为唯一终端托管底座，在 `hitchmesh/herdr.py` 与 `hitchmesh/orchestrator.py` 之上收口全部编排操作：
+选用 `herdr-core` 作为唯一终端托管底座，在 `hitchmesh/herdr.py`、`hitchmesh/wiring.py`（`TerminalBackend` 默认实现）与 `hitchmesh/orchestrator/` 之上收口全部编排操作：
 
 - **全程可观测与可随时接管**：每个子代理运行在带 `hm.task` / `hm.role` 标签的托管终端中，开发者可随时通过终端或 `herdr-app` 桌面端查看进度、附着介入，而无需中断编排链路。
 - **跨 CLI 与活会话复用**：同一任务内可自由混编不同 Agent CLI 与模型档位；后续轮次可直接向存活终端派发增量指令，保留上下文与 Prompt Cache。

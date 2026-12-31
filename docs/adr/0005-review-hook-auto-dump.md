@@ -5,6 +5,7 @@ date: 2026-12-30
 related:
   - docs/adr/0002-naming-and-contracts.md
   - docs/adr/0004-single-channel-wait.md
+  - docs/adr/0006-orchestrator-modularization.md
   - docs/architecture.md
 ---
 
@@ -30,7 +31,7 @@ ADR-0004 通过 `hm wait --capture-review` 调用 `hc read --lines 700` 抓取�
 
 为适配 R2+ 复工时活终端环境变量不可变，以及多 `review` worker 并行评审时的隔离需求，Hook/Extension 按以下优先级解析写入目标：
 
-1. **按终端隔离指针**：`<HM_RUN_DIR>/.review-target.<safe_terminal_id>`（由 `hm spawn` / `hm wait` 按规范终端 ID 维护并在 `hm wait` 成功收敛后清理；内容为直接相对文件名如 `review-r2.md`；严格校验防 `/`、`\`、`..`、符号链接指针、符号链接/悬空符号链接目标与目录穿越，非法指针按 fail-closed 拒写并记录 `error.log`；若标准轮次指针 `review-r<P>.md` 旧于目录内更新的 `review-prompt-r<N>.md`（`N > P` 且 `mtime` 更新），自动判定陈旧并切至 `review-r<N>.md`）。
+1. **按终端隔离指针**：`<HM_RUN_DIR>/.review-target.<safe_terminal_id>`（由 `hm spawn` / `hm wait` 按规范终端 ID 维护，并由 `hm wait` 在退出时（含超时/失败）通过 `finally` 清理其写入的指针；内容为直接相对文件名如 `review-r2.md`；严格校验防 `/`、`\`、`..`、符号链接指针、符号链接/悬空符号链接目标与目录穿越，非法指针按 fail-closed 拒写并记录 `error.log`；若标准轮次指针 `review-r<P>.md` 旧于目录内更新的 `review-prompt-r<N>.md`（`N > P` 且 `mtime` 更新），自动判定陈旧并切至 `review-r<N>.md`）。
 2. **动态轮次扫描**：扫描 `<HM_RUN_DIR>/review-prompt-r<N>.md` 的最大整数轮次 `N`，映射到 `<HM_RUN_DIR>/review-r<N>.md`。
 3. **通用次级指针兼容**：若无上述两项，检查 `<HM_RUN_DIR>/.review-target`（同样执行防目录穿越校验）。
 4. **静默兜底**：均无法确定目标时，Hook 静默跳过，交由 `hm wait` 兜底。
@@ -47,7 +48,7 @@ ADR-0004 通过 `hm wait --capture-review` 调用 `hc read --lines 700` 抓取�
 | 优先级 | `capture_source` | 行为 |
 | --- | --- | --- |
 | 1 | `"disk"` | 磁盘已存在新鲜且通过原生字段校验的 `review-r<N>.md`（优先复用 Hook 主路径产物），绝不覆写 |
-| 2 | `"session_transcript"` | 经 `hitchmesh.session.validate_record`（使用规范终端 ID）获取活终端 `agent`/`session_id`，调用 `adapters/{agy,pi}/extract.py` 无损提取最新一轮 assistant 原始 Markdown 并校验 transcript `mtime > since_ts`、轮次、大小与原生结论字段，通过后原子落盘 |
+| 2 | `"session_transcript"` | 经注入的 `TranscriptProvider` 端口（默认 `wiring.AdapterTranscriptProvider` → `hitchmesh.session.validate_record` → `adapters.get_adapter(agent).extract_last_assistant_text`）无损提取最新一轮 assistant 原始 Markdown 并校验 transcript `mtime > since_ts`、轮次、大小与原生结论字段，通过后原子落盘；当 `features.transcript_extract: false`、`HM_TRANSCRIPT_EXTRACT=0`、`HM_DISABLED_ADAPTERS` 禁用对应 agent 或未注入 `TranscriptProvider` 时，自动跳过 Tier-2 并降级至 Tier-3 `terminal_read` |
 | 3 | `"terminal_read"` | 仅在无 Hook 产物且 Session Transcript 不可用或校验未通过时，降级执行 `hc read` 终端抓取与清洗校验；校验失败绝不覆写已有文件 |
 
 > 注：当目标 `review-r<N>.md` 尚未存在时，`--profile review` 会自动触发 Tier 2/3 兜底；当磁盘上已存在陈旧（`mtime <= since_ts`）文件时，需显式传入 `--capture-review` 以触发覆盖式三级兜底（未传 `--capture-review` 时按普通验盘报错，避免误覆盖）。

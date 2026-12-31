@@ -29,6 +29,7 @@ KNOWN_ORCHESTRATOR_KEYS = (
     "no_space",
 )
 KNOWN_CLI_OVERRIDE_KEYS = ("base_args", "readonly_args")
+KNOWN_FEATURE_KEYS = ("archive", "transcript_extract")
 
 
 def default_case_store_config() -> dict[str, Any]:
@@ -355,3 +356,89 @@ def load_case_store_config(explicit_path: str | None = None) -> dict[str, Any]:
         cfg["mirror_ledger"] = env_mirror
 
     return cfg
+
+
+def validate_features_section(
+    data: dict[str, Any],
+    source_path: Path,
+) -> dict[str, bool]:
+    """Validate and normalize the optional `features` section of unified config."""
+    validated: dict[str, bool] = {}
+    for key, val in data.items():
+        if key not in KNOWN_FEATURE_KEYS:
+            _eprint(f"warning: unknown feature flag '{key}' in {source_path}; ignoring")
+            continue
+        if not isinstance(val, bool):
+            raise ConfigError(
+                f"Invalid config field 'features.{key}': expected boolean",
+                exit_code=2,
+            )
+        validated[str(key)] = val
+    return validated
+
+
+def load_features_config(explicit_path: str | None = None) -> dict[str, bool]:
+    """Load and validate the optional `features` config section."""
+    sections, src_path = load_unified_config(
+        explicit_path=explicit_path,
+        default_section_hint=None,
+    )
+    feat_raw = sections.get("features")
+    if not isinstance(feat_raw, dict):
+        return {}
+    return validate_features_section(feat_raw, src_path or paths.default_config_path())
+
+
+def is_feature_enabled(
+    feature_name: str,
+    *,
+    env_var: str,
+    disable_env_var: str | None = None,
+    default: bool = False,
+    fallback_if_section_present: str | None = None,
+    explicit_path: str | None = None,
+) -> bool:
+    """Resolve whether an optional feature is enabled.
+
+    Precedence (highest to lowest):
+      1. `disable_env_var` when truthy (e.g. legacy `HM_NO_ARCHIVE=1`) -> False
+      2. `env_var` when explicitly set (e.g. `HM_ARCHIVE=1` / `0`)
+      3. `features.<feature_name>` in unified `config.json`
+      4. Presence of `fallback_if_section_present` in `config.json` -> True
+      5. `default`
+    """
+    if disable_env_var:
+        disabled = compat.parse_env_bool(disable_env_var)
+        if disabled:
+            return False
+
+    env_override = compat.parse_env_bool(env_var)
+    if env_override is not None:
+        return env_override
+
+    try:
+        sections, src_path = load_unified_config(
+            explicit_path=explicit_path,
+            default_section_hint=None,
+        )
+    except ConfigError as exc:
+        _eprint(f"warning: failed to load feature flag '{feature_name}': {exc.message}")
+        return default
+
+    feat_raw = sections.get("features")
+    if isinstance(feat_raw, dict):
+        try:
+            validated = validate_features_section(
+                feat_raw, src_path or paths.default_config_path()
+            )
+            if feature_name in validated:
+                return validated[feature_name]
+        except ConfigError as exc:
+            _eprint(f"warning: {exc.message}; using default for '{feature_name}'")
+
+    if fallback_if_section_present and isinstance(
+        sections.get(fallback_if_section_present), dict
+    ):
+        return True
+
+    return default

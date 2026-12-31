@@ -29,7 +29,7 @@
 - 问题按严重级别分级输出：`P0`（阻断合并/上线）、`P1`（主要缺陷，必须修复）、`P2`（次要改进/建议）。
 - 每条问题必须给出：文件路径、符号名与位置、根因、具体修改建议。
 - 明确结论：是否存在 `P0` 或 `P1` 阻断项（`PASS` 或 `CHANGES_REQUESTED`），不引入任何人工 HTML 尾标。
-- **ADR-002 + ADR-004 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<report_path>`（避免触发权限弹窗）；直接在终端输出完整的结构化 Markdown 评审报告。
+- **ADR-0002 + ADR-0004 + ADR-0005 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<report_path>`（避免触发权限弹窗）；直接在终端输出完整的结构化 Markdown 评审报告（由 CLI 结束 Hook 自动落盘或父侧 `hm wait` 三级兜底收敛）。
 - **单通道等待约定**：输出完整报告后直接结束本轮对话进入 `idle` 待命即可，**不要调用 `hm term send`** 回执（父侧通过 `hm wait --capture-review --read-lines 700` 停稳等待、采集并代写报告）。
 ```
 
@@ -103,7 +103,7 @@
       `hm spawn --role review --task <task-id> --cwd <workdir> --prompt-file <run_dir>/review-prompt-r1.md <可选 review CLI/模型覆写>`
     - 第 N > 1 轮（落盘 + 复用活终端）：先将本轮复审指令写入 `<run_dir>/review-prompt-r<N>.md`，再向活 `review` 终端发送简短触发消息；仅当上轮触发大幅返工或需要异构模型二审时，才新开干净评审终端（可指定新 `--name` 与新模型）。
 4. **单通道等待、采集并判定 `review`**：
-    - 使用 `hm wait` 等待 `review` 停稳；只读 `review` 在终端输出完整 Markdown 报告时，由脚本通过 `--read-lines 700` 自动采集、校验结论字段并原子代写 `<run_dir>/review-r<N>.md`（若目标文件已新鲜且有效则直接复用）：
+    - 使用 `hm wait` 等待 `review` 停稳；优先复用 CLI 结束 Hook 自动落盘的新鲜 `<run_dir>/review-r<N>.md`（`checks.capture_source == "disk"`），否则按 `disk → session_transcript → terminal_read`（ADR-0005 三级兜底，`--read-lines 700`）自动提取/采集、校验结论字段并原子落盘：
       `hm wait --task <task-id> --role review --expect review-r<N>.md --profile review --capture-review --read-lines 700 --timeout 180 --json`
     - 若校验失败（如缺少 `PASS`/`FAIL`/`CHANGES_REQUESTED`/`APPROVE` 或 `blocked`/`error`），脚本不会写坏文件；先执行 `hm term read <task-id>/review --lines 100` 诊断后再决策。
     - 读取 `<run_dir>/review-r<N>.md`，核对 `P0`/`P1` 清零情况与复核证据：
@@ -176,7 +176,7 @@ Round N rework: Read <run_dir>/dev-prompt-r<N>.md and <run_dir>/review-r<N-1>.md
 1. 在 `<workdir>` 核查实际改动（`git status --short`、`git diff` 及新增未跟踪文件），不能仅凭 `dev-r1.md` 口述判断。
 2. 逐项核对改动是否越界、逻辑是否正确、跨特性状态交互是否残留、读写/导入导出格式是否对称、测试断言是否真实覆盖负向与回查分支（识别假绿测试）。当 `dev-r1.md` 或 `review-prompt-r1.md` 已附带宿主机完整验证命令与原始输出时，优先审查源码与测试断言质量，不要无必要地在只读护栏下重复全量跑测；仅在怀疑假绿或存在覆盖缺口时再定向复跑对应测试。
 3. 生成按 `P0`（阻断）/ `P1`（主要）/ `P2`（次要）分级、包含明确结论（`PASS` 或 `CHANGES_REQUESTED`）的结构化 Markdown 评审报告（不引入人工 HTML 尾标）：
-    - **ADR-002 + ADR-004 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<run_dir>/review-r1.md`（避免触发权限弹窗）；直接在终端输出完整评审报告。
+    - **ADR-0002 + ADR-0004 + ADR-0005 只读输出约定**：在严格只读护栏（`--mode plan`、`--exclude-tools edit,write`、`--sandbox read-only`）下，不要主动调用写文件工具去写 `<run_dir>/review-r1.md`（避免触发权限弹窗）；直接在终端输出完整评审报告（由 CLI 结束 Hook 自动落盘或 `coord` 通过 `hm wait` 三级兜底收敛）。
 4. 输出完整报告后直接结束本轮对话进入 `idle` 待命（**不要调用 `hm term send`**，也勿退出进程；由 `coord` 通过 `hm wait --capture-review --read-lines 700` 采集并代写 `review-r1.md`）。
 ```
 

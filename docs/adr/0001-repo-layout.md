@@ -4,6 +4,7 @@ status: Accepted
 date: 2026-12-29
 related:
   - docs/adr/0002-naming-and-contracts.md
+  - docs/adr/0006-orchestrator-modularization.md
   - docs/architecture.md
   - docs/migration-from-hc.md
 ---
@@ -12,6 +13,8 @@ related:
 
 命名、契约边界、统一配置与兼容窗口见 [ADR-0002](0002-naming-and-contracts.md)；系统分层与数据流见 [architecture.md](../architecture.md)；分阶段改造与本机切换流程见 [migration-from-hc.md](../migration-from-hc.md)。
 
+> 演进注记：本 ADR 保留仓库初次包化时的历史决策与目录快照；后续 `orchestrator.py` 已按 [ADR-0006](0006-orchestrator-modularization.md) 拆分为零外部依赖的 `hitchmesh/orchestrator/` 分层包与组合根 `hitchmesh/wiring.py`，测试执行器也已演进为 `uv run pytest`（含 `tests/test_optional_deps.py`）。
+
 | 决策项 | 结论 |
 | --- | --- |
 | 仓库架构形态 | 方案 B：标准库 Python 包 `hitchmesh/` + 薄引导脚本 `bin/hm`，零第三方运行时依赖 |
@@ -19,7 +22,7 @@ related:
 | Agent 扩展机制 | `hitchmesh/adapters/` 注册表，新增 Agent 实现 `Adapter` 协议并登记 |
 | 测试组织方式 | 集中置于 `tests/`，消除同名模块在同进程测试发现时的冲突 |
 | 运维与安装入口 | 逻辑收归 `hitchmesh/ops/`，根目录 `Makefile` 只做薄封装 |
-| `orchestrator.py` 内部拆分 | 明确排除在本次范围外，后续另立 ADR |
+| `orchestrator.py` 内部拆分 | 明确排除在本次范围外，后续另立 ADR（已由 [ADR-0006](0006-orchestrator-modularization.md) 落地） |
 
 ## 1. 背景与现状诊断
 
@@ -170,4 +173,4 @@ HitchMesh/
 | --- | --- |
 | 模块不再支持 `python tools/xxx.py` 单文件运行 | 统一改为 `hm <cmd>` 或 `python -m hitchmesh <cmd>`，在 `README.md` 给出命令对照表 |
 | 大范围搬迁与改名混在一起，导致 `git log --follow` 断裂且难以审阅 | 阶段 1 只做 `git mv` 与最小 import 修补且测试全绿；阶段 2 去路径耦合；阶段 3 再改契约名（详见 [migration-from-hc.md](../migration-from-hc.md)） |
-| `orchestrator.py` 仍有约 3,280 行 | 本 ADR 不拆分该模块，避免把结构重构与逻辑拆解混在同一批次；后续按 `commands` / `index` / `spawn` 拆分另立 ADR |
+| `orchestrator.py` 仍有约 3,280 行 | 本 ADR 不拆分该模块，避免把结构重构与逻辑拆解混在同一批次；后续按 `commands` / `index` / `spawn` 拆分另立 ADR（现已由 [ADR-0006](0006-orchestrator-modularization.md) 完成拆分） |

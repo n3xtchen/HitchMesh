@@ -17,6 +17,8 @@ import time
 import unittest
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AGY_HOOK = REPO_ROOT / "hitchmesh" / "adapters" / "agy" / "hook.sh"
 CLI_SCRIPT = REPO_ROOT / "hitchmesh" / "session.py"
@@ -27,6 +29,21 @@ PI_EXT = REPO_ROOT / "hitchmesh" / "adapters" / "pi" / "extension.ts"
 def expected_record_file(cache_dir: Path, socket_val: str, terminal_id: str) -> Path:
     sock_hash = hashlib.sha256(socket_val.encode("utf-8")).hexdigest()[:16]
     return cache_dir / f"{sock_hash}__{terminal_id}.json"
+
+
+def _require_ps_ppid() -> None:
+    """Skip tests that depend on process-tree inspection when `ps -o ppid=` is blocked."""
+    try:
+        ps_probe = subprocess.run(
+            ["ps", "-o", "ppid=", "-p", str(os.getpid())],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        pytest.skip("ps -o ppid= is unavailable in this sandbox")
+    if ps_probe.returncode != 0 or not ps_probe.stdout.strip().isdigit():
+        pytest.skip("ps -o ppid= is unavailable in this sandbox")
 
 
 class HcSessionTests(unittest.TestCase):
@@ -302,6 +319,7 @@ class HcSessionTests(unittest.TestCase):
         self.assertEqual(json.loads(res_cli.stdout)["session_id"], "conv-default")
 
     def test_nested_call_does_not_overwrite_parent(self) -> None:
+        _require_ps_ppid()
         parent_pid = os.getpid()
         rec_file = expected_record_file(self.cache_dir, self.sock_a, "t9")
         rec_file.write_text(
@@ -341,6 +359,7 @@ assert r.stdout == "{{}}\\n"
         self.assertEqual(after["pid"], parent_pid)
 
     def test_cli_validation_matrix_and_socket_flag(self) -> None:
+        _require_ps_ppid()
         my_pid = os.getpid()
         rec_a = expected_record_file(self.cache_dir, self.sock_a, "t10")
         rec_a.write_text(
@@ -660,6 +679,7 @@ assert r.stdout == "{{}}\\n"
         node = shutil.which("node")
         if not node:
             self.skipTest("node not installed")
+        _require_ps_ppid()
 
         xdg_state = self.root / "pi-xdg-state"
         script = f"""

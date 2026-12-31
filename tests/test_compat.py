@@ -78,7 +78,7 @@ class CompatLabelsAndDirsTests(unittest.TestCase):
                 self.assertEqual(paths.get_tmp_runs_root(), custom_tmp.resolve())
             self.assertEqual(stderr_buf.getvalue().count("HC_SUBAGENT_TMP_ROOT"), 1)
 
-    def test_resolve_existing_task_dir_prefers_hm_runs_falls_back_to_hc_runs(self) -> None:
+    def test_resolve_existing_task_dir_prefers_hm_runs_and_compat_finds_hc_runs(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td) / "repo"
             repo.mkdir()
@@ -86,21 +86,25 @@ class CompatLabelsAndDirsTests(unittest.TestCase):
 
             legacy_dir = repo / ".hc-runs" / "task-legacy"
             legacy_dir.mkdir(parents=True)
-            resolved, scope, _ = orchestrator.resolve_existing_task_dir("task-legacy", workdir=str(repo))
-            self.assertEqual(scope, "project")
-            self.assertEqual(resolved, legacy_dir.resolve())
+            self.assertEqual(
+                compat.find_existing_project_task_dir(repo, "task-legacy").resolve(),
+                legacy_dir.resolve(),
+            )
 
             new_dir = repo / ".hm-runs" / "task-legacy"
             new_dir.mkdir(parents=True)
-            resolved_new, _, _ = orchestrator.resolve_existing_task_dir("task-legacy", workdir=str(repo))
+            resolved_new, scope, _ = orchestrator.resolve_existing_task_dir("task-legacy", workdir=str(repo))
+            self.assertEqual(scope, "project")
             self.assertEqual(resolved_new, new_dir.resolve())
+            self.assertEqual(
+                compat.find_existing_project_task_dir(repo, "task-legacy").resolve(),
+                new_dir.resolve(),
+            )
 
             self.assertTrue(compat.is_protected_runs_dirname(".hm-runs"))
             self.assertTrue(compat.is_protected_runs_dirname(".hc-runs"))
             with self.assertRaises(orchestrator.LauncherError):
                 orchestrator.assert_safe_rmtree_target(repo / ".hm-runs")
-            with self.assertRaises(orchestrator.LauncherError):
-                orchestrator.assert_safe_rmtree_target(repo / ".hc-runs")
 
 
 class CompatEnvAndIndexTests(unittest.TestCase):
@@ -129,36 +133,23 @@ class CompatEnvAndIndexTests(unittest.TestCase):
             self.assertEqual(compat.get_env("HM_DEFAULT_CLI"), "pi")
         self.assertEqual(err.getvalue().count("HC_DEFAULT_CLI"), 1)
 
-    def test_index_reads_legacy_and_writes_new_path(self) -> None:
+    def test_index_compat_resolves_legacy_and_orchestrator_uses_canonical_path(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             home = Path(td)
-            legacy_index = home / ".local" / "state" / "hc-subagent" / "index.json"
+            state_home = home / ".local" / "state"
+            legacy_index = state_home / "hc-subagent" / "index.json"
             legacy_index.parent.mkdir(parents=True)
-            legacy_index.write_text(
-                json.dumps(
-                    {
-                        "runs": [
-                            {
-                                "task_id": "old-task",
-                                "repo": "/repo",
-                                "run_dir": "/repo/.hc-runs/old-task",
-                                "status": "running",
-                                "created_at": "2026-12-01T00:00:00Z",
-                                "updated_at": "2026-12-01T00:00:00Z",
-                            }
-                        ]
-                    }
-                ),
-                encoding="utf-8",
-            )
-            new_index = home / ".local" / "state" / "hitchmesh" / "index.json"
+            legacy_index.write_text(json.dumps({"runs": []}), encoding="utf-8")
+            new_index = state_home / "hitchmesh" / "index.json"
             self.assertFalse(new_index.exists())
 
             err = io.StringIO()
-            with (
-                mock.patch.dict(os.environ, _clean_env(HOME=str(home)), clear=True),
-                contextlib.redirect_stderr(err),
-            ):
+            with contextlib.redirect_stderr(err):
+                resolved = compat.resolve_index_read_path(new_index, state_home, explicit=False)
+            self.assertEqual(resolved, legacy_index)
+            self.assertIn("legacy index", err.getvalue())
+
+            with mock.patch.dict(os.environ, _clean_env(HOME=str(home)), clear=True):
                 orchestrator.upsert_run_index(
                     task_id="new-task",
                     run_dir="/repo/.hm-runs/new-task",
@@ -166,10 +157,9 @@ class CompatEnvAndIndexTests(unittest.TestCase):
                     status="running",
                 )
             self.assertTrue(new_index.is_file())
-            self.assertIn("legacy index", err.getvalue())
             saved = json.loads(new_index.read_text(encoding="utf-8"))
             task_ids = [r["task_id"] for r in saved["runs"]]
-            self.assertEqual(task_ids, ["old-task", "new-task"])
+            self.assertEqual(task_ids, ["new-task"])
 
     def test_session_cache_uses_new_dir_without_legacy_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as td:
