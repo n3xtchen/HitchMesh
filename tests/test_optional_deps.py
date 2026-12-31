@@ -477,3 +477,64 @@ def test_upsert_run_index_concurrent_updates_preserve_all_entries(
     data = json.loads(index_file.read_text(encoding="utf-8"))
     found_ids = {item["task_id"] for item in data["runs"]}
     assert found_ids == {f"task-{i}" for i in range(16)}
+
+
+def test_soft_archive_hooks_real_bundle_and_case_store_contracts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify soft_register_task / soft_bind_task / soft_archive_task match real CLI contracts without stdout pollution."""
+    state_dir = tmp_path / "cases-state"
+    cfg_path = _write_config(
+        tmp_path,
+        {
+            "case_store": {
+                "rclone_remote": "",
+                "state_dir": str(state_dir),
+                "with_diff": False,
+            },
+            "features": {"archive": True},
+        },
+    )
+    monkeypatch.setenv("HM_CONFIG", str(cfg_path))
+    monkeypatch.setenv("HM_ARCHIVE", "1")
+    monkeypatch.delenv("HM_NO_ARCHIVE", raising=False)
+
+    workdir = tmp_path / "proj"
+    run_dir = workdir / ".hm-runs" / "hook-smoke"
+    run_dir.mkdir(parents=True)
+    (run_dir / "task.md").write_text("# Task: hook-smoke\n", encoding="utf-8")
+    (run_dir / "meta.json").write_text(
+        json.dumps({"task_id": "hook-smoke", "project": "proj", "scope": "project"}),
+        encoding="utf-8",
+    )
+
+    out = io.StringIO()
+    err = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(err):
+        wiring.soft_register_task(
+            task_id="hook-smoke",
+            run_dir=run_dir,
+            repo_root=workdir,
+            project="proj",
+            scope="project",
+        )
+        with mock.patch("hitchmesh.bundle.query_hc_ls", return_value=[]):
+            wiring.soft_bind_task(
+                task_id="hook-smoke",
+                cwd=str(workdir),
+                run_dir=run_dir,
+            )
+            case_id = wiring.soft_archive_task(
+                task_id="hook-smoke",
+                cwd=str(workdir),
+                run_dir=run_dir,
+            )
+
+    # None of the soft hooks should leak output onto caller stdout or emit argument/attribute errors.
+    assert out.getvalue() == ""
+    assert err.getvalue() == ""
+    assert (state_dir / "registry.jsonl").is_file()
+    assert "hook-smoke" in (state_dir / "registry.jsonl").read_text(encoding="utf-8")
+    assert case_id is not None and "hook-smoke" in case_id
+    assert (state_dir / "spool" / case_id).is_dir()

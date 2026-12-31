@@ -8,10 +8,13 @@ Keeps `hitchmesh/orchestrator/` 100% self-contained (zero external imports):
 
 from __future__ import annotations
 
+import contextlib
 import importlib
+import io
+import json
 import subprocess
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from . import adapters, config, herdr, orchestrator, session
 from .orchestrator import LauncherError, common
@@ -206,29 +209,65 @@ def _load_optional_module(module_name: str) -> Any:
         return None
 
 
+def _call_in_process(
+    fn: Callable[[List[str]], int], argv: List[str]
+) -> Tuple[int, str, str]:
+    """Invoke a HitchMesh CLI entrypoint in-process with isolated stdout/stderr."""
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    rc = 0
+    try:
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            result = fn(argv)
+            rc = 0 if result is None else int(result)
+    except SystemExit as exc:
+        code = exc.code
+        if code is None:
+            rc = 0
+        elif isinstance(code, int):
+            rc = code
+        else:
+            rc = 1
+            err_buf.write(f"{code}\n")
+    except Exception as exc:
+        rc = 1
+        err_buf.write(f"{exc}\n")
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
 def soft_register_task(
     task_id: str,
     run_dir: Path,
     repo_root: Optional[Path] = None,
     project: Optional[str] = None,
     scope: str = "project",
+    mode: str = "",
 ) -> None:
-    """Best-effort register an active task in local case store index."""
+    """Best-effort register an active task in local case store registry."""
     if not is_archive_enabled():
         return
     case_store_mod = _load_optional_module("hitchmesh.case_store")
     if case_store_mod is None:
         return
-    try:
-        case_store_mod.register_active_task(
-            task_id=task_id,
-            run_dir=run_dir,
-            repo_root=repo_root,
-            project=project,
-            scope=scope,
-        )
-    except Exception as exc:
-        common.eprint(f"warning: active task registration skipped ({exc})")
+    argv = [
+        "register",
+        "--task",
+        task_id,
+        "--run-dir",
+        str(run_dir),
+        "--scope",
+        scope,
+    ]
+    if repo_root:
+        argv.extend(["--repo-root", str(repo_root)])
+    if project:
+        argv.extend(["--project", project])
+    if mode:
+        argv.extend(["--mode", mode])
+    rc, stdout, stderr = _call_in_process(case_store_mod.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip() or f"exit code {rc}"
+        common.eprint(f"warning: hm case register skipped: {detail}")
 
 
 def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> None:
@@ -238,33 +277,44 @@ def soft_bind_task(task_id: str, cwd: str, run_dir: Optional[Path] = None) -> No
     bundle_mod = _load_optional_module("hitchmesh.bundle")
     if bundle_mod is None:
         return
-    try:
-        bind_args = ["bind", "--task", task_id, "--workdir", cwd]
-        if run_dir is not None and run_dir.is_dir():
-            bind_args.extend(["--run-dir", str(run_dir)])
-        bundle_mod.main(bind_args)
-    except (SystemExit, Exception) as exc:
-        common.eprint(f"warning: session binding skipped ({exc})")
+    argv = ["bind", "--task", task_id, "--cwd", cwd]
+    if run_dir is not None and run_dir.is_dir():
+        argv.extend(["--run-dir", str(run_dir)])
+    rc, stdout, stderr = _call_in_process(bundle_mod.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip() or f"exit code {rc}"
+        common.eprint(f"warning: hm bundle bind skipped: {detail}")
 
 
 def soft_archive_task(task_id: str, cwd: str, run_dir: Path) -> Optional[str]:
-    """Best-effort pack + archive run bundle via `hitchmesh.case_store`."""
+    """Best-effort pack into local spool and trigger async upload via `hitchmesh.case_store`."""
     if not is_archive_enabled():
         return None
     case_store_mod = _load_optional_module("hitchmesh.case_store")
     if case_store_mod is None:
         return None
+    argv = [
+        "archive",
+        "--task",
+        task_id,
+        "--cwd",
+        cwd,
+        "--run-dir",
+        str(run_dir),
+        "--async-upload",
+        "--json",
+    ]
+    rc, stdout, stderr = _call_in_process(case_store_mod.main, argv)
+    if rc != 0:
+        detail = stderr.strip() or stdout.strip() or f"exit code {rc}"
+        common.eprint(f"warning: hm case archive skipped: {detail}")
+        return None
     try:
-        res = case_store_mod.archive_task(
-            task_id=task_id,
-            workdir=cwd,
-            run_dir=str(run_dir),
-            push=True,
-        )
-        if isinstance(res, dict):
-            return res.get("case_id")
-    except Exception as exc:
-        common.eprint(f"warning: case archive skipped ({exc})")
+        data = json.loads(stdout)
+        if isinstance(data, dict):
+            return str(data.get("case_id") or "") or None
+    except json.JSONDecodeError as exc:
+        common.eprint(f"warning: hm case archive skipped: {exc}")
     return None
 
 
