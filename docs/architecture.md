@@ -27,10 +27,9 @@ flowchart TD
     end
 
     CLI["bin/hm -> hitchmesh.cli"]
-    Wiring["wiring.py (组合根)"]
 
-    subgraph Core["编排核心 (零外部依赖)"]
-        Orch["orchestrator/ (ports / hooks / workspace / cli_builder / artifacts / commands)"]
+    subgraph Core["编排核心 (零第三方依赖)"]
+        Orch["orchestrator/ (hooks / workspace / cli_builder / artifacts / commands)"]
     end
 
     subgraph Pipeline["数据管线与运维"]
@@ -42,7 +41,7 @@ flowchart TD
 
     subgraph Base["基础与适配层"]
         Herdr["herdr.py (hm term / hc 封装)"]
-        Shared["paths.py / config.py / compat.py"]
+        Shared["paths.py / config.py"]
         AdapReg["adapters/ (容错注册表)"]
         Agy["adapters/agy (hook.sh + extract.py)"]
         Pi["adapters/pi (extension.ts + extract.py)"]
@@ -52,18 +51,13 @@ flowchart TD
 
     Skill --> CLI
     Human --> CLI
-    CLI --> Wiring
+    CLI --> Orch
     CLI --> Pipeline
     CLI --> Herdr
     CLI --> AdapReg
 
-    Wiring --> Orch
-    Wiring --> Herdr
-    Wiring --> Sess
-    Wiring --> AdapReg
-    Wiring --> Shared
-    Wiring -. 懒加载/可选 .-> Bundle
-    Wiring -. 懒加载/可选 .-> Case
+    Orch --> Herdr
+    Orch --> Shared
 
     Case --> Bundle
     Bundle --> Sess
@@ -82,10 +76,10 @@ flowchart TD
 依赖约束：
 
 - `skills/` 不得包含核心引擎代码，仅通过 `PATH` 中的 `hm` 与控制面交互。
-- `hitchmesh/orchestrator/` 仅依赖 Python 标准库与包内基础模块（`compat` / `config` / `paths`），严禁反向导入后端或可选模块（由 `tests/test_optional_deps.py` 强制验证）；终端控制面通过 `ports.py`（`TerminalBackend`）由组合根 `hitchmesh/wiring.py` 注入。`hooks.py` 保留空 `LifecycleHook` 事件协议供外部按需扩展，默认不注册 `bundle` / `case_store` 归档钩子。
+- `hitchmesh/orchestrator/` 仅依赖 Python 标准库、包内基础模块（`config` / `paths`）与核心终端底座 `hitchmesh.herdr`，严禁反向导入可选模块（`session` / `bundle` / `case_store` / `adapters`，由 `tests/test_optional_deps.py` 强制验证）。`hooks.py` 保留空 `LifecycleHook` 事件协议供外部按需扩展，默认不注册 `bundle` / `case_store` 归档钩子。
 - `hitchmesh/` 内部所有模块间调用均为 Python `import`，禁止以 `subprocess` 拼接仓内脚本路径。
 - 对 `herdr-core`（`hc`）的所有外部子进程调用收敛在 `hitchmesh/herdr.py`。
-- 对旧 `hc-*` 契约的读兼容逻辑收敛在 `hitchmesh/compat.py` 与 Mod 的单一辅助函数（`orchestrator/` 本身仅消费规范新契约，活终端 `hc.*` 标签经 `herdr.py` 兼容）。
+- Python 侧已完成旧 `hc-*` 兼容层清退（`compat.py` 已移除，仅 `ops/migrate.py` / `ops/doctor.py` 保留迁移与检测所需的旧路径/旧环境变量清单）；Mod 侧旧名兼容收口在 `mods/hitchmesh-handoff/parser.js` 单一辅助函数。
 
 ## 2. 命令路由
 
@@ -93,7 +87,7 @@ flowchart TD
 
 | 命令 | 实现模块 | 职责 |
 | --- | --- | --- |
-| `hm init / spawn / wait / status / cleanup / list / prune` | `hitchmesh.orchestrator`（经 `hitchmesh.wiring` 装配） | 任务目录初始化、拉起子 Agent、等待、状态巡检与清理 |
+| `hm init / spawn / wait / status / cleanup / list / prune` | `hitchmesh.orchestrator` | 任务目录初始化、拉起子 Agent、等待、状态巡检与清理 |
 | `hm term <send / read / keys / attach / wait / get / kill / rm / templates / ls>` | `hitchmesh.herdr` | 透传底层 `hc` 命令；首参含 `/` 时按 `<task>/<role>[/<worker>]` 解析为终端 ID |
 | `hm session get` | `hitchmesh.session` | 按终端 ID 查询当前运行的 Agent 会话 ID |
 | `hm bundle <bind / inspect / pack>` | `hitchmesh.bundle` | 持久化绑定终端会话并打包运行产物与 `case.json` |
@@ -108,7 +102,7 @@ flowchart TD
 
 一次典型多 Agent 任务的数据流分为 4 个阶段：
 
-1. **编排启动**：调用方执行 `hm init` 与 `hm spawn`，`hitchmesh/cli.py` 先调用 `wiring.configure_default_orchestrator()` 注入默认实现，随后 `hitchmesh/orchestrator/` 在 `<repo>/.hm-runs/<task-id>/`（非 Git 目录回退到 `${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/`）写入 `meta.json`，更新全局索引 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/index.json`，并经 `TerminalBackend`（默认 `wiring.HerdrTerminalBackend` → `herdr.py`）调用 `hc run` 启动子 Agent 终端，打上 `hm.task` / `hm.role` / `hm.parent` / `hm.worker` / `hm.round` 标签。
+1. **编排启动**：调用方执行 `hm init` 与 `hm spawn`，`hitchmesh/orchestrator/` 在 `<repo>/.hm-runs/<task-id>/`（非 Git 目录回退到 `${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/`）写入 `meta.json`，更新全局索引 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/index.json`，并直接通过 `hitchmesh/herdr.py` 调用 `hc run` 启动子 Agent 终端，打上 `hm.task` / `hm.role` / `hm.parent` / `hm.worker` / `hm.round` 标签。
 2. **运行时会话捕获与只读 review 自动落盘**：子 Agent 在 `hc` 终端启动后，已安装的运行时接入资产（`agy` 的 `hook.sh`、`pi` 的 `extension.ts`）读取 `HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET`，将 `{agent, session_id, ...}` 原子写入 `${XDG_CACHE_HOME:-~/.cache}/hitchmesh/sessions/<sock_hash>__<terminal_id>.json`。对于由 `hm spawn --role review` 注入 `HM_ROLE=review` 与 `HM_RUN_DIR` 的只读评审终端，轮次结束时经 `agy` `Stop` Hook 或 `pi` `agent_end` Extension 自动将本轮最终 assistant 回复原子落盘至 `<HM_RUN_DIR>/review-r<N>.md`；`hm wait` 按「磁盘新鲜产物 → `hc read` 终端抓屏」两级兜底收敛（不耦合 `session.py` 或 `adapters/`）。
 3. **打包与归档（独立 CLI 工具）**：`session.py`、`bundle.py` 与 `case_store.py` 仅作为独立外围 CLI 工具保留（`hm session` / `hm bundle` / `hm case`），默认不挂入 `orchestrator/` 生命周期钩子。手动执行时，`bundle.py` 调用 `session.py` 查询活终端对应的会话 ID 并写入运行目录的 `sessions.json`，随后遍历 Adapter 注册表提取完整会话记录，产出包含 `case.json`（含 `hitchmesh` 版本元信息）的案例包；`case_store.py` 负责落本地暂存、经 `rclone` 上传远端并同步本地台账。
 4. **桌面端可视化**：`mods/hitchmesh-handoff` 在 `herdr-app` 内读取全局任务索引、运行目录产物与活终端标签，将任务树、轮次与评审结论呈现到侧边面板。
@@ -140,7 +134,7 @@ class Adapter(Protocol):
 
     def extract_last_assistant_text(
         self, session_id: str, *, min_mtime: float | None = None
-    ) -> str | None: ...                                        # 供 TranscriptProvider Tier-2 提取
+    ) -> str | None: ...                                        # 供离线或可选会话提取使用
 
     def collect_session(self, run_dir: Path, meta: dict[str, Any]) -> dict[str, Any] | None: ...  # 供 bundle 采集会话
 

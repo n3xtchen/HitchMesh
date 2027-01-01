@@ -8,7 +8,8 @@ import shlex
 import shutil
 from typing import Any, Dict, List, Optional
 
-from .. import common, hooks, ports, workspace
+from ... import herdr
+from .. import common, hooks, workspace
 
 LauncherError = common.LauncherError
 
@@ -20,9 +21,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             exit_code=2,
         )
 
-    backend = ports.get_terminal_backend()
-    self_id = ports.get_current_terminal_id()
-    terminals = backend.list_task_terminals(args.task, include_finished=True)
+    self_id = herdr.current_terminal_id()
+    terminals = herdr.list_task_terminals(args.task, include_finished=True)
     if args.role:
         terminals = [t for t in terminals if t.get("role") == args.role]
 
@@ -114,13 +114,13 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         addr = act["address"]
         try:
             if act["state"] == "live":
-                backend.kill_terminal(addr)
-            rm_ok, rm_err = backend.remove_terminal(addr)
+                herdr.kill_terminal(addr)
+            rm_ok, rm_err = herdr.remove_terminal(addr)
             if not rm_ok:
                 errors.append(rm_err)
             else:
                 cleaned.append(addr)
-        except LauncherError as exc:
+        except (LauncherError, herdr.HerdrError) as exc:
             errors.append(exc.message)
 
     removed_dir: Optional[str] = None

@@ -6,11 +6,12 @@ import os
 from pathlib import Path
 import tempfile
 
-from . import compat
-
 # Resolve repository root from package directory without relative depth indexing.
 PACKAGE_DIR = Path(__file__).resolve().parent
 REPO_ROOT = PACKAGE_DIR.parent
+
+PROJECT_RUNS_DIRNAME = ".hm-runs"
+TMP_RUNS_DIRNAME = "hm-runs"
 
 
 def xdg_dir(env_var: str, fallback_rel: str) -> Path:
@@ -72,16 +73,44 @@ def default_tmp_runs_root() -> Path:
     """Default non-Git runs container: `${XDG_RUNTIME_DIR}/hm-runs` or `/tmp/hm-runs`."""
     raw_runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
     if raw_runtime:
-        return Path(raw_runtime).expanduser() / compat.TMP_RUNS_DIRNAME
-    return Path("/tmp") / compat.TMP_RUNS_DIRNAME
+        return Path(raw_runtime).expanduser() / TMP_RUNS_DIRNAME
+    return Path("/tmp") / TMP_RUNS_DIRNAME
 
 
 def get_tmp_runs_root() -> Path:
     """Resolve non-Git runs container: `HM_TMP_ROOT` > `${XDG_RUNTIME_DIR}/hm-runs` > `/tmp/hm-runs`."""
-    override = compat.get_env("HM_TMP_ROOT")
-    if override and override.strip():
-        return Path(override.strip()).expanduser().resolve()
+    override = os.environ.get("HM_TMP_ROOT", "").strip()
+    if override:
+        return Path(override).expanduser().resolve()
     return default_tmp_runs_root()
+
+
+def find_existing_project_task_dir(repo_root: Path, task_id: str) -> Path | None:
+    """Return `<repo>/.hm-runs/<task>` if it exists."""
+    cand = repo_root / PROJECT_RUNS_DIRNAME / task_id
+    return cand if cand.is_dir() else None
+
+
+def iter_tmp_runs_roots(
+    primary_root: Path,
+    *,
+    system_tmp: Path | None = None,
+) -> list[Path]:
+    """Return deduplicated temp runs container candidates (`hm-runs`)."""
+    candidates: list[Path] = [primary_root]
+    if system_tmp is not None:
+        candidates.append(system_tmp / TMP_RUNS_DIRNAME)
+    candidates.append(Path("/tmp") / TMP_RUNS_DIRNAME)
+
+    deduped: list[Path] = []
+    seen: set[Path] = set()
+    for path in candidates:
+        resolved = path.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        deduped.append(path)
+    return deduped
 
 
 def system_tmp_dir() -> Path:

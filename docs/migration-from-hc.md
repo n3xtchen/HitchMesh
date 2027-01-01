@@ -112,6 +112,6 @@ hm doctor
 
 ## 6. 兼容窗口常见问题
 
-- **迁移后仍有旧任务在运行**：`hm status` 与 `hm prune` 仍通过 `herdr.py` 兼容存活的 `hc.*` 标签终端，但编排核心的运行目录扫描已收口至 `.hm-runs/`（旧 `.hc-runs/` 目录由 `hm bundle`、`hm case` 与 `hitchmesh-handoff` Mod 继续读兼容，或在编排命令中以 `--run-dir` 显式指定）；新发起的任务全部写入 `hm.*` 与 `.hm-runs/`。
-- **拉取旧远端案例**：`hm case pull` 与 `hm case ledger` 永久兼容旧 `case.json` 中的 `hc_subagent` 字段，无需重写远端历史压缩包。
-- **Shell 配置文件中残留 `HC_SUBAGENT_*` 变量**：编排核心命令（`hm init` / `spawn` / `wait` / `status` / `cleanup` / `list` / `prune`）已切换为严格读取 `HM_*` 变量，不再回退 `HC_SUBAGENT_*`；旧 `HC_SUBAGENT_*` 兼容回退仅在 `config.py`（如 `HM_CONFIG` / `HM_NO_ARCHIVE`）、`bundle`/`case_store` 与 `hm doctor` 检测中保留并在 stderr 输出弃用告警，迁移后应及时切换为对应的 `HM_*` 变量（完整映射见 [ADR-0002](adr/0002-naming-and-contracts.md) 第 4 节）。
+- **迁移后仍有旧任务在运行**：Python 侧已清退 `hc.*` 与 `.hc-runs/` 读兼容（`herdr.py`、`paths.py`、`orchestrator/`、`bundle.py`、`case_store.py` 均仅识别 `hm.*` 与 `.hm-runs/`）；若仍有历史 `.hc-runs/` 目录需要操作，可通过 `--run-dir` 显式指定路径；`hm doctor` 会检测并告警存活的 `hc.*` 标签终端，`hitchmesh-handoff` Mod 的 `parser.js` 仍保留历史展示读兼容；新发起的任务全部写入 `hm.*` 与 `.hm-runs/`。
+- **拉取旧远端案例**：`hm case pull` 与 `hm case ledger` 仅读取 `case.json` 中的 `hitchmesh` 字段；迁移前的旧远端包若无该字段则按空元信息处理，不影响案例正文读取。
+- **Shell 配置文件中残留 `HC_*` 变量**：Python 侧全部模块（`orchestrator/`、`config.py`、`bundle.py`、`case_store.py`、`session.py`、`ops/install.py`）均已严格读取 `HM_*` 变量，不再回退读取任何 `HC_SUBAGENT_*` / `HC_CASES_*` / `HC_SESSION_*` / `HC_CALLER_CLI` / `HC_DEFAULT_CLI` 变量；`hm doctor` 会检测环境中残留的旧环境变量并输出 `legacy:env` 告警，迁移后请及时切换为对应的 `HM_*` 变量（完整映射见 [ADR-0002](adr/0002-naming-and-contracts.md) 第 4 节）。

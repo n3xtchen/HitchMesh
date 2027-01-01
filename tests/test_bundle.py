@@ -153,7 +153,7 @@ class TestHcRunBundle(unittest.TestCase):
         self.bin_dir.mkdir()
         self.repo_dir = self.root / "repo"
         self.repo_dir.mkdir()
-        self.run_dir = self.repo_dir / ".hc-runs" / "demo-task"
+        self.run_dir = self.repo_dir / ".hm-runs" / "demo-task"
         self.run_dir.mkdir(parents=True)
         self.gemini_dir = self.root / "gemini"
         self.pi_dir = self.root / "pi-agent"

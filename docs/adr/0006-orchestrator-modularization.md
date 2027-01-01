@@ -90,6 +90,6 @@ related:
 
 ## 4. 影响与约束
 
-- **隔离红线**：`hitchmesh/orchestrator/` 仅允许依赖 Python 标准库与同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`，禁止直接导入 `herdr`/`session`/`bundle`/`case_store`/`adapters`/`wiring` 等外部实现或可选模块，`tests/test_optional_deps.py` 在隔离环境下持续校验该约束。
-- **端口演进**：后续接入新终端后端（如 Rex）或新观测钩子，仅需实现 `TerminalBackend` / `LifecycleHook` 并在组合根装配，无需侵入编排核心。
+- **隔离红线**：`hitchmesh/orchestrator/` 仅允许依赖 Python 标准库、同包基础模块 `hitchmesh.config`、`hitchmesh.paths` 与核心终端底座 `hitchmesh.herdr`，禁止直接导入 `session`/`bundle`/`case_store`/`adapters` 等可选模块，`tests/test_optional_deps.py` 在隔离环境下持续校验该约束。
+- **后续演进（2027-01-01 补充）**：鉴于短期内 `herdr` 是唯一核心底座，且原 `TerminalBackend` 端口与 `wiring.py` 存在纯透传与 Herdr 契约泄漏（如 `detect_herdr_space`、`list_hc_templates`、`hc run` 原始命令），已移除 `hitchmesh/wiring.py` 与 `hitchmesh/orchestrator/ports.py`，将终端原语（`supports_env_injection`、`current_terminal_id`、`wait_terminal`、`read_terminal`、`kill_terminal`、`remove_terminal`）收回 `hitchmesh/herdr.py`，待接入第二个真实终端后端（如 Rex）时再按双后端最小交集重新抽象。
 - **历史文档同步**：`README.md`、`AGENTS.md`、`docs/architecture.md`、[ADR-0001](0001-repo-layout.md)~[ADR-0005](0005-review-hook-auto-dump.md)、`docs/migration-from-hc.md` 与 `skills/hitchmesh/` 同步更新至新分层与契约。

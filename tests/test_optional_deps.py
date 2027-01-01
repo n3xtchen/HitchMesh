@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from hitchmesh import adapters, orchestrator, wiring
+from hitchmesh import adapters, herdr, orchestrator
 from hitchmesh.adapters.agy import AgyAdapter
 from hitchmesh.adapters.pi import PiAdapter
 from hitchmesh.orchestrator import hooks
@@ -30,8 +30,8 @@ def _cp(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.C
     )
 
 
-def test_importing_orchestrator_avoids_optional_and_backend_modules() -> None:
-    """Importing hitchmesh.orchestrator must have zero third-party deps and avoid backend/optional modules."""
+def test_importing_orchestrator_avoids_optional_modules() -> None:
+    """Importing hitchmesh.orchestrator must have zero third-party deps and avoid optional modules."""
     probe = (
         "import json, sys\n"
         "before = set(sys.modules)\n"
@@ -56,9 +56,12 @@ def test_importing_orchestrator_avoids_optional_and_backend_modules() -> None:
         check=True,
     )
     result = json.loads(proc.stdout)
-    allowed_core = {"hitchmesh.compat", "hitchmesh.config", "hitchmesh.paths"}
-    forbidden_optional = {
+    allowed_core = {
+        "hitchmesh.config",
         "hitchmesh.herdr",
+        "hitchmesh.paths",
+    }
+    forbidden_optional = {
         "hitchmesh.session",
         "hitchmesh.bundle",
         "hitchmesh.case_store",
@@ -71,67 +74,35 @@ def test_importing_orchestrator_avoids_optional_and_backend_modules() -> None:
     assert result["third_party"] == []
 
 
-def test_get_current_terminal_id_and_config_error_translation(
+def test_current_terminal_id_and_config_error_translation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify ports.get_current_terminal_id() fallback and ConfigError -> LauncherError translation."""
-    prev_backend = orchestrator.get_terminal_backend() if orchestrator.ports._TERMINAL_BACKEND else None
-    try:
-        orchestrator.set_terminal_backend(None)
-        monkeypatch.setenv("HC_TERMINAL_ID", "env-t1")
-        assert orchestrator.get_current_terminal_id() == "env-t1"
-
-        class CustomBackend:
-            def current_terminal_id(self) -> str:
-                return "backend-t2"
-
-        orchestrator.set_terminal_backend(CustomBackend())
-        assert orchestrator.get_current_terminal_id() == "backend-t2"
-    finally:
-        orchestrator.set_terminal_backend(prev_backend)
+    """Verify herdr.current_terminal_id() and ConfigError -> LauncherError translation."""
+    monkeypatch.setenv("HC_TERMINAL_ID", "env-t1")
+    assert herdr.current_terminal_id() == "env-t1"
+    monkeypatch.delenv("HC_TERMINAL_ID", raising=False)
+    assert herdr.current_terminal_id() is None
 
     with pytest.raises(orchestrator.LauncherError) as exc_info:
         orchestrator.load_config(str(tmp_path / "does-not-exist.json"))
     assert exc_info.value.exit_code == 2
 
 
-def test_orchestrator_requires_configured_backend_and_accepts_custom_backend(
-    tmp_path: Path,
+def test_herdr_remove_terminal_treats_not_found_as_ok(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Orchestrator works with any custom TerminalBackend (e.g. future Rex) without herdr."""
-    prev_backend = orchestrator.get_terminal_backend() if orchestrator.ports._TERMINAL_BACKEND else None
-    try:
-        orchestrator.set_terminal_backend(None)
-        with pytest.raises(orchestrator.LauncherError, match="No TerminalBackend configured"):
-            orchestrator.get_terminal_backend()
+    """herdr.remove_terminal treats exit code 3 (not_found) as success."""
+    monkeypatch.setattr(herdr, "run_cmd", lambda _cmd, check=False: _cp(returncode=3))
+    assert herdr.remove_terminal("t-gone") == (True, "")
 
-        class FakeRexBackend:
-            def list_task_terminals(self, task_id: str, include_finished: bool):
-                return [
-                    {
-                        "address": "rex-1",
-                        "name": f"dev-{task_id}",
-                        "role": "dev",
-                        "state": "live",
-                        "status": "idle",
-                        "turn": 1,
-                        "parent": "rex-0",
-                        "cwd": str(tmp_path),
-                    }
-                ]
-
-        orchestrator.configure(backend=FakeRexBackend())
-        out = io.StringIO()
-        with redirect_stdout(out):
-            rc = orchestrator.main(
-                ["status", "--task", "rex-demo", "--workdir", str(tmp_path), "--json"]
-            )
-        assert rc == 0
-        payload = json.loads(out.getvalue())
-        assert payload["terminals"][0]["address"] == "rex-1"
-    finally:
-        orchestrator.set_terminal_backend(prev_backend)
+    monkeypatch.setattr(
+        herdr, "run_cmd", lambda _cmd, check=False: _cp(stderr="boom", returncode=1)
+    )
+    ok, err = herdr.remove_terminal("t-fail")
+    assert ok is False
+    assert "t-fail" in err
+    assert "boom" in err
 
 
 def test_custom_lifecycle_hook_and_fault_isolation(tmp_path: Path) -> None:
@@ -252,13 +223,12 @@ def test_assert_safe_rmtree_target_blocks_git_and_unmarked_custom_dirs(
 def test_spawn_no_session_counts_as_override_and_skips_auto_template(
     tmp_path: Path,
 ) -> None:
-    wiring.configure_default_orchestrator()
     out = io.StringIO()
     with (
         redirect_stdout(out),
-        mock.patch.object(wiring.herdr, "get_caller_info", return_value={"foreground": {"name": "pi"}}),
-        mock.patch.object(wiring.herdr, "detect_herdr_space", return_value=(None, None)),
-        mock.patch.object(wiring.herdr, "list_hc_templates", return_value=(["dev"], None)),
+        mock.patch.object(herdr, "get_caller_info", return_value={"foreground": {"name": "pi"}}),
+        mock.patch.object(herdr, "detect_herdr_space", return_value=(None, None)),
+        mock.patch.object(herdr, "list_hc_templates", return_value=(["dev"], None)),
     ):
         rc = orchestrator.main(
             [
@@ -281,7 +251,6 @@ def test_spawn_no_session_counts_as_override_and_skips_auto_template(
 
 
 def test_wait_cleans_up_review_pointer_on_failure(tmp_path: Path) -> None:
-    wiring.configure_default_orchestrator()
     run_dir = tmp_path / "run"
     run_dir.mkdir()
     timeout_resp = _cp(stdout=json.dumps({"reason": "timeout"}), returncode=124)
@@ -292,11 +261,11 @@ def test_wait_cleans_up_review_pointer_on_failure(tmp_path: Path) -> None:
         redirect_stdout(out),
         redirect_stderr(err),
         mock.patch.object(
-            wiring.herdr,
+            herdr,
             "get_caller_info",
             return_value={"address": "t-rev-fail", "labels": {"hm.role": "review"}},
         ),
-        mock.patch.object(wiring.herdr, "run_cmd", return_value=timeout_resp),
+        mock.patch.object(herdr, "run_cmd", return_value=timeout_resp),
     ):
         rc = orchestrator.main(
             [

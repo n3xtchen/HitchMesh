@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 from typing import List, Optional
 
+from .. import herdr
 from . import common
 from .commands import (
     cmd_cleanup,
@@ -311,6 +312,6 @@ def main(argv: Optional[List[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except common.LauncherError as exc:
+    except (common.LauncherError, herdr.HerdrError) as exc:
         common.eprint(f"error: {exc.message}")
         return exc.exit_code

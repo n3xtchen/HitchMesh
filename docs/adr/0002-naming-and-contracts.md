@@ -19,8 +19,8 @@ related:
 | Agent 侧命令面 | Skill 文档只出现 `hm`，所需 `hc` 操作由 `hm term` 封装透传 |
 | 配置文件 | 合并原两份配置为单一 `${XDG_CONFIG_HOME:-~/.config}/hitchmesh/config.json`，按 `orchestrator` / `case_store` / `features` 分节 |
 | 路径规范 | 全部落盘路径优先读取 `XDG_*` 环境变量，缺省时回退标准默认目录 |
-| 兼容策略 | 读兼容新旧契约、只写新契约；逻辑集中于 `hitchmesh/compat.py` 与 Mod 单一辅助函数（`orchestrator/` 独立包化后仅消费规范新契约，见 [ADR-0006](0006-orchestrator-modularization.md)） |
-| `case.json` 历史字段 | 永久保留对旧键 `hc_subagent` 的读回退 |
+| 兼容策略 | 迁移完成后已清退 Python 侧 `hitchmesh/compat.py`，仅写、仅读规范新契约（`hm` / `hm.*` / `.hm-runs/` / `hitchmesh`）；`ops/migrate.py` 与 `ops/doctor.py` 保留局部旧路径/旧环境变量清单用于迁移与体检 |
+| `case.json` 历史字段 | 仅读取规范键 `hitchmesh`；旧远端归档包缺失该字段时按空元信息处理（2027-01-01 修订） |
 
 ## 1. 背景与问题
 
@@ -50,7 +50,7 @@ HitchMesh 从个人 `~/.agents` 工作区迁出后，自有工具与底层依赖
 | 维度 | 旧契约 | 新契约 | 关键联动位置 |
 | --- | --- | --- | --- |
 | CLI 命令 | `hc-subagent.py`、`hc-session`、`hc_run_bundle.py`、`hc_case_store.py`、`agy_extract.py`、`pi_extract.py` | `hm`（别名 `hitchmesh`） | `bin/hm`、`hitchmesh/cli.py`、`skills/hitchmesh/` |
-| 终端 Labels | `hc.task`、`hc.role`、`hc.parent`、`hc.worker`、`hc.round` | `hm.task`、`hm.role`、`hm.parent`、`hm.worker`、`hm.round` | `orchestrator/`、`herdr.py`、`bundle.py`、`compat.py`、`mods/hitchmesh-handoff/{main.js,parser.js}` |
+| 终端 Labels | `hc.task`、`hc.role`、`hc.parent`、`hc.worker`、`hc.round` | `hm.task`、`hm.role`、`hm.parent`、`hm.worker`、`hm.round` | `orchestrator/`、`herdr.py`、`bundle.py`、`config.py`、`mods/hitchmesh-handoff/{main.js,parser.js}` |
 | 运行产物目录 | `<repo>/.hc-runs/<task>`、`/tmp/hc-runs/<task>` | `<repo>/.hm-runs/<task>`、`${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task>`（非 Git 目录回退） | `orchestrator/workspace.py`、`paths.py`、`main.js`、`.gitignore` |
 | 统一配置文件 | `~/.config/hc-subagent/config.json`、`~/.config/hc-case-store/config.json` | `~/.config/hitchmesh/config.json`（`orchestrator` / `case_store` / `features` 三节） | `config.py`、`orchestrator/common.py` |
 | 全局任务索引 | `~/.local/state/hc-subagent/index.json` | `~/.local/state/hitchmesh/index.json` | `paths.py`、`INDEX_REL`（`main.js`） |
@@ -60,7 +60,7 @@ HitchMesh 从个人 `~/.agents` 工作区迁出后，自有工具与底层依赖
 | `pi` Extension 文件 | `~/.pi/agent/extensions/hc-session.ts` | `~/.pi/agent/extensions/hm-session.ts` | `ops/install.py` |
 | Herdr Mod ID 与目录 | `subagent-handoff` | `hitchmesh-handoff` | `mod.json`、`main.js`、`ops/install.py` |
 | Skill 标识 | `hc-subagent` | `hitchmesh` | `skills/hitchmesh/SKILL.md`、`ops/install.py` |
-| 案例包版本元信息 | `case.json` 内 `hc_subagent` 字段 | `case.json` 内 `hitchmesh` 字段（检查 `hitchmesh/` 与 `skills/hitchmesh`） | `bundle.py`、`case_store.py`、`compat.py` |
+| 案例包版本元信息 | `case.json` 内 `hc_subagent` 字段 | `case.json` 内 `hitchmesh` 字段（检查 `hitchmesh/` 与 `skills/hitchmesh`） | `bundle.py`、`case_store.py`、`config.py` |
 | 默认远端与台账目录示例 | `gdrive:hc-subagent-cases`、`~/.agents/local/notes/hc-subagent` | `gdrive:hitchmesh-cases`、`~/.agents/local/notes/hitchmesh` | `config.py` 文档与示例 |
 
 ## 3. Agent 侧命令面收敛
@@ -73,7 +73,7 @@ HitchMesh 从个人 `~/.agents` 工作区迁出后，自有工具与底层依赖
 
 ## 4. 环境变量更名映射与新增开关
 
-兼容窗口内，外围模块（`config.py`、`paths.py`、`session.py`、`bundle.py`、`case_store.py`、`ops/`）在新环境变量未设置时回退读取旧环境变量并在 stderr 输出一次弃用告警；`hitchmesh/orchestrator/` 自独立包化后（[ADR-0006](0006-orchestrator-modularization.md)）仅严格读取规范 `HM_*` 环境变量，不再回退 `HC_SUBAGENT_*` / `HC_CALLER_CLI` / `HC_DEFAULT_CLI`。
+自 2027-01-01 清退 Python 侧 `hitchmesh/compat.py` 起，全部 Python 模块（含 `orchestrator/`、`config.py`、`paths.py`、`session.py`、`bundle.py`、`case_store.py`、`ops/install.py`）均仅严格读取规范 `HM_*` 环境变量，不再回退读取旧 `HC_*` 变量；`ops/doctor.py` 保留已知旧环境变量清单用于只读体检告警。
 
 | 旧环境变量 | 新环境变量 | 作用模块 |
 | --- | --- | --- |
@@ -83,16 +83,16 @@ HitchMesh 从个人 `~/.agents` 工作区迁出后，自有工具与底层依赖
 | `HC_SUBAGENT_RUNS_ROOT` | `HM_RUNS_ROOT` | `paths.py`、`orchestrator/workspace.py`、`bundle.py` |
 | `HC_SUBAGENT_TMP_ROOT` | `HM_TMP_ROOT` | `paths.py`、`orchestrator/workspace.py`、`bundle.py` |
 | `HC_SUBAGENT_NO_SPACE` | `HM_NO_SPACE` | `orchestrator/commands/spawn.py` |
-| `HC_SUBAGENT_NO_ARCHIVE` | `HM_NO_ARCHIVE` | `config.py`、`wiring.py` |
+| `HC_SUBAGENT_NO_ARCHIVE` | `HM_NO_ARCHIVE` | `config.py` |
 | `HC_CALLER_CLI`、`HC_DEFAULT_CLI` | `HM_CALLER_CLI`、`HM_DEFAULT_CLI` | `orchestrator/cli_builder.py` |
 | `HC_SESSION_BIN` | 删除（`bundle` 直接 import `hitchmesh.session`） | 无 |
 | `HC_SESSION_CACHE_DIR` | `HM_SESSION_CACHE_DIR` | `paths.py`、`session.py`、`adapters/agy/hook.sh`、`adapters/pi/extension.ts` |
 | `HC_SESSION_AGENT_PID` | `HM_SESSION_AGENT_PID` | `session.py`、`adapters/agy/hook.sh` |
 | `HC_SESSION_BIN_DIR` | `HM_BIN_DIR` | `ops/install.py` |
 | `HC_SESSION_HOOKS_CONFIG`、`HC_SESSION_HOOKS_DIR`、`HC_SESSION_PI_EXT_DIR` | `HM_HOOKS_CONFIG`、`HM_HOOKS_DIR`、`HM_PI_EXT_DIR` | `ops/install.py` |
-| `HC_CASES_RCLONE_BIN`、`HC_CASES_RCLONE_REMOTE`、`HC_CASES_LEDGER_DIR`、`HC_CASES_STATE_DIR`、`HC_CASES_MIRROR_LEDGER` | `HM_CASES_RCLONE_BIN`、`HM_CASES_RCLONE_REMOTE`、`HM_CASES_LEDGER_DIR`、`HM_CASES_STATE_DIR`、`HM_CASES_MIRROR_LEDGER` | `case_store.py` |
-| 无（新增） | `HM_ARCHIVE` | `wiring.py`、`config.py`（显式开关归档软钩子，`1/0`） |
-| 无（新增） | `HM_TRANSCRIPT_EXTRACT` | `orchestrator/artifacts.py`（显式开关 Tier-2 Session Transcript 提取，`1/0`） |
+| `HC_CASES_RCLONE_BIN`、`HC_CASES_RCLONE_REMOTE`、`HC_CASES_LEDGER_DIR`、`HC_CASES_STATE_DIR`、`HC_CASES_MIRROR_LEDGER` | `HM_CASES_RCLONE_BIN`、`HM_CASES_RCLONE_REMOTE`、`HM_CASES_LEDGER_DIR`、`HM_CASES_STATE_DIR`、`HM_CASES_MIRROR_LEDGER` | `config.py`、`case_store.py` |
+| 无（新增） | `HM_ARCHIVE` | `config.py`（显式开关归档特性标志，`1/0`） |
+| 无（新增） | `HM_TRANSCRIPT_EXTRACT` | `config.py`（保留特性标志定义，核心编排已移除 Tier-2 提取） |
 | 无（新增） | `HM_DISABLED_ADAPTERS` | `adapters/__init__.py`（逗号分隔禁用指定 Adapter，如 `agy,pi`） |
 
 包内 import 已消除仓库根与跨模块脚本定位，不再引入 `HM_HOME` 或 `HM_BIN`。
@@ -159,35 +159,35 @@ HitchMesh 从个人 `~/.agents` 工作区迁出后，自有工具与底层依赖
 
 `features` 开关解析优先级：
 
-- `features.archive`：`HM_NO_ARCHIVE=1`（含旧 `HC_SUBAGENT_NO_ARCHIVE=1`）或 `--no-archive` 强制关闭 > `HM_ARCHIVE=1/0` > `features.archive` > `config.json` 存在 `case_store` 节（或旧 `hc-case-store/config.json` 存在）自动启用 > 默认 `false`。
+- `features.archive`：`HM_NO_ARCHIVE=1` 或 `--no-archive` 强制关闭 > `HM_ARCHIVE=1/0` > `features.archive` > `config.json` 存在 `case_store` 节自动启用 > 默认 `false`。
 - `features.transcript_extract`：`HM_TRANSCRIPT_EXTRACT=1/0` > `features.transcript_extract` > 默认 `true`。
 
 ### 5.3 加载优先级
 
 1. 显式命令行参数 `--config <path>`（文件不存在直接报错退出码 2）。
-2. 环境变量 `HM_CONFIG`（外围 `config.py` 在兼容窗口内回退 `HC_SUBAGENT_CONFIG` / `HC_CASE_STORE_CONFIG`，存在但文件缺失报错退出码 2；`orchestrator/common.py` 仅读 `HM_CONFIG`）。
+2. 环境变量 `HM_CONFIG`（存在但文件缺失报错退出码 2）。
 3. 默认路径 `${XDG_CONFIG_HOME:-~/.config}/hitchmesh/config.json`。
-4. 兼容回退：外围 `config.py` 在默认路径不存在时，分别读取 `~/.config/hc-subagent/config.json` 与 `~/.config/hc-case-store/config.json` 并输出弃用告警；`orchestrator/common.py` 不再自动回退旧路径（仅在 `--config`/`HM_CONFIG` 显式指向单节旧配置时做自动包裹）；若均不存在则返回各节默认值。
+4. 若以上文件均不存在，则返回各节内置默认值（旧分体配置 `~/.config/hc-subagent/config.json` 与 `~/.config/hc-case-store/config.json` 不再自动回退，由 `hm migrate --from-hc` 负责一次性合并迁移）。
 
-## 6. 兼容窗口：读兼容、写新契约
+## 6. 兼容窗口与清退状态（2027-01-01 修订）
 
-所有旧契约的读兼容逻辑集中到两个位置：Python 侧的 `hitchmesh/compat.py`，以及 Mod 侧 `mods/hitchmesh-handoff/parser.js` 中的单一辅助函数，禁止散落在业务代码中。自 [ADR-0006](0006-orchestrator-modularization.md) 起，`hitchmesh/orchestrator/` 保持零外部依赖且不再导入 `compat.py`，仅消费规范新契约（活终端 `hc.*` 标签经 `herdr.py` 保持兼容），其余旧契约回退限定在外围模块：
+原迁移兼容窗口期间曾以 `hitchmesh/compat.py` 承载 Python 侧旧契约读兼容；迁移完成后已于 2027-01-01 清退 `hitchmesh/compat.py`，Python 侧各模块均仅写、仅读规范新契约。当前仅保留三处受控旧名边界：Mod 侧 `mods/hitchmesh-handoff/parser.js` 单一辅助函数保留历史展示读兼容，`ops/migrate.py` 保留旧环境迁移/回滚路径，`ops/doctor.py` 保留旧资产与旧环境变量体检清单：
 
-| 契约 | 写入规则 | 读取规则 | 下线条件 |
+| 契约 | 写入规则 | 当前读取规则 | 兼容清退状态 |
 | --- | --- | --- | --- |
-| 终端 Labels | 只写 `hm.*` | `hm.*` 优先，回退 `hc.*`（经 `herdr.py` 覆盖 `status`/`prune`，以及 `bundle`、Mod `parser.js`） | 另行决策；前提为 `hm doctor` 报告无存活旧标签终端 |
-| 运行产物目录 | 只写 `.hm-runs/` | `orchestrator/` 仅扫描 `.hm-runs/` 与 `hm-runs/`；`paths.py`、`bundle`、`case_store`、`ops/` 与 Mod `parser.js` 继续读兼容 `.hc-runs/` | 同上，并确认本机无 `.hc-runs/` 残留 |
-| 全局任务索引 | 只写新路径 | `orchestrator/` 仅读 `HM_INDEX_PATH` 或新路径；外围 `paths.py` / `ops/migrate.py` 保留旧路径兼容 | `hm migrate` 完成迁移后即可下线 |
-| 配置文件 | 只写新文件 | `config.py` 在默认路径不存在时回退读取两份旧配置并告警；`orchestrator/common.py` 不自动回退旧路径 | 同上 |
-| 环境变量 | 无 | `orchestrator/` 仅读 `HM_*`；外围模块 `HM_*` 优先，回退 `HC_*` 并在 stderr 告警一次 | 另行决策 |
-| `case.json` 版本字段 | 只写 `hitchmesh` | `hitchmesh` 优先，回退 `hc_subagent` | **永久保留**：已上传至远端的历史案例不会被改写 |
+| 终端 Labels | 只写 `hm.*` | Python 侧（`orchestrator/`、`herdr.py`、`bundle.py`）仅读 `hm.*`；Mod `parser.js` 保留 `hc.*` 读兼容，`ops/doctor.py` 保留存活 `hc.*` 终端检测 | Python 侧已于 2027-01-01 清退 |
+| 运行产物目录 | 只写 `.hm-runs/` | Python 侧（`orchestrator/`、`paths.py`、`bundle.py`、`case_store.py`）仅识别 `.hm-runs/` 与 `hm-runs/`；Mod `parser.js` 保留 `.hc-runs/` 读兼容 | Python 侧已于 2027-01-01 清退 |
+| 全局任务索引 | 只写新路径 | 仅读 `HM_INDEX_PATH` 或 `~/.local/state/hitchmesh/index.json`；`ops/migrate.py` 保留旧索引迁移复制 | Python 侧已于 2027-01-01 清退 |
+| 配置文件 | 只写新文件 | 仅读 `--config` / `HM_CONFIG` / `~/.config/hitchmesh/config.json`；`ops/migrate.py` 保留旧分体配置合并迁移 | Python 侧已于 2027-01-01 清退 |
+| 环境变量 | 无 | 仅读 `HM_*`；`ops/doctor.py` 保留旧 `HC_*` 变量清单并输出 `legacy:env` 告警 | Python 侧已于 2027-01-01 清退 |
+| `case.json` 版本字段 | 只写 `hitchmesh` | 只读 `hitchmesh`（缺失按空元信息处理） | 已于 2027-01-01 清退 `hc_subagent` 读回退 |
 | Session 缓存 | 只写新目录 | 不回退 | 缓存由 Hook/Extension 实时写入，可自然重建 |
 
 ## 7. 影响与风险
 
 | 风险 | 缓解措施 |
 | --- | --- |
-| 兼容层长期滞留，演变为双轨维护 | 兼容逻辑仅允许存在于 `compat.py`、Mod 单一辅助函数与 `ops/migrate.py`；`make check` 增加旧名扫描白名单校验 |
+| 兼容层长期滞留，演变为双轨维护 | Python 侧 `compat.py` 已清退，旧名仅允许存在于 Mod `parser.js`、`ops/migrate.py` 与 `ops/doctor.py`；`make check` 持续执行旧名扫描白名单校验 |
 | `hm term` 的 `<task>/<role>` 选择器与 `hc` 原生参数冲突 | 仅对首个位置参数包含 `/` 的情况触发选择器解析，其余参数原样透传 |
-| 用户已设置旧 `HC_SUBAGENT_CONFIG` 指向单节 JSON | `config.py` 与 `orchestrator/common.py` 识别到顶层不含 `orchestrator` / `case_store` / `features` 节名时，按旧单节格式自动包裹并打印弃用告警 |
+| 环境中仍残留旧 `HC_*` 环境变量或未迁移分体配置 | `hm doctor` 显式检测全部已知旧环境变量并输出 `legacy:env` 告警，`hm migrate --from-hc` 负责一次性合并旧分体配置 |
 | `XDG_RUNTIME_DIR` 在 macOS 上默认未设置 | `paths.py` 与 `orchestrator/common.py` 显式规定回退顺序：非 Git 目录运行产物优先 `HM_TMP_ROOT`，其次 `${XDG_RUNTIME_DIR}/hm-runs`，最后 `/tmp/hm-runs` |

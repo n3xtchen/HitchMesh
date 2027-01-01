@@ -27,7 +27,7 @@ import tempfile
 from typing import Any, Callable
 import zipfile
 
-from . import compat, herdr, paths, session
+from . import config, herdr, paths, session
 from .adapters import get_adapter
 
 REPO_ROOT = paths.REPO_ROOT
@@ -56,7 +56,7 @@ def call_in_process(fn: Callable[[list[str]], int], argv: list[str]) -> tuple[in
         return 1, out_buf.getvalue(), err_buf.getvalue()
     return rc, out_buf.getvalue(), err_buf.getvalue()
 
-PROJECT_RUNS_DIRNAME = compat.PROJECT_RUNS_DIRNAME
+PROJECT_RUNS_DIRNAME = paths.PROJECT_RUNS_DIRNAME
 TMP_RUNS_ROOT = paths.default_tmp_runs_root()
 SESSIONS_FILENAME = "sessions.json"
 META_FILENAME = "meta.json"
@@ -151,11 +151,11 @@ def resolve_task_dir(
     explicit_run_dir: str | None = None,
 ) -> Path:
     validate_task_id(task_id)
-    override = explicit_run_dir or compat.get_env("HM_RUN_DIR")
+    override = explicit_run_dir or config.get_env("HM_RUN_DIR")
     if override:
         return Path(override).expanduser().resolve()
 
-    root_override = compat.get_env("HM_RUNS_ROOT")
+    root_override = config.get_env("HM_RUNS_ROOT")
     if root_override:
         return Path(root_override).expanduser().resolve() / task_id
 
@@ -163,15 +163,15 @@ def resolve_task_dir(
     repo_root = detect_git_main_root(wd)
     tmp_root = paths.get_tmp_runs_root()
     if repo_root is not None:
-        existing_proj = compat.find_existing_project_task_dir(repo_root, task_id)
+        existing_proj = paths.find_existing_project_task_dir(repo_root, task_id)
         if existing_proj is not None:
             return existing_proj
-        for cand_root in compat.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
+        for cand_root in paths.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
             cand_tmp = cand_root / task_id
             if cand_tmp.is_dir():
                 return cand_tmp
         return repo_root / PROJECT_RUNS_DIRNAME / task_id
-    for cand_root in compat.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
+    for cand_root in paths.iter_tmp_runs_roots(tmp_root, system_tmp=paths.system_tmp_dir()):
         cand_tmp = cand_root / task_id
         if cand_tmp.is_dir():
             return cand_tmp
@@ -378,7 +378,7 @@ def discover_task_terminals(
                 labels = info.get("labels")
             if not isinstance(labels, dict):
                 continue
-            if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
+            if config.get_label_str(labels, config.LABEL_TASK) != task_id:
                 continue
             seen.add(addr)
             discovered.append(info)
@@ -394,7 +394,7 @@ def discover_task_terminals(
         for info in discovered:
             labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
             pid = _valid_parent_id(
-                compat.get_label(labels, compat.LABEL_PARENT) or info.get("parent")
+                config.get_label(labels, config.LABEL_PARENT) or info.get("parent")
             )
             if pid:
                 parent_candidates.append(pid)
@@ -431,9 +431,9 @@ def build_binding_entry(
     return {
         "terminal_id": tid,
         "name": str(info.get("name") or ""),
-        "task_id": task_id or compat.get_label_str(labels, compat.LABEL_TASK),
-        "role": compat.get_label_str(labels, compat.LABEL_ROLE, default_role),
-        "parent": compat.get_label_str(labels, compat.LABEL_PARENT),
+        "task_id": task_id or config.get_label_str(labels, config.LABEL_TASK),
+        "role": config.get_label_str(labels, config.LABEL_ROLE, default_role),
+        "parent": config.get_label_str(labels, config.LABEL_PARENT),
         "agent": str(rec.get("agent") or ""),
         "session_id": str(rec.get("session_id") or ""),
         "pid": rec.get("pid"),
@@ -1054,7 +1054,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
             "created_at": utc_now_iso(),
             "preset": preset,
             "redacted": redact_home,
-            compat.CASE_VERSION_KEY: hitchmesh_meta,
+            config.CASE_VERSION_KEY: hitchmesh_meta,
             "run_summary": run_summary,
             "artifacts": artifacts_copied,
             "sessions": session_reports,

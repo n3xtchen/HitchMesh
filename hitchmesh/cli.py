@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 import sys
 
-from . import __version__, bundle, case_store, herdr, orchestrator, paths, session, wiring
+from . import __version__, bundle, case_store, herdr, orchestrator, paths, session
 from .adapters import get_adapter, list_adapters
 from .ops import doctor, install, migrate
 
@@ -63,7 +63,6 @@ def main(argv: list[str] | None = None) -> int:
         print(_version_string())
         return 0
     if cmd in ORCHESTRATOR_COMMANDS:
-        wiring.configure_default_orchestrator()
         return int(orchestrator.main([cmd, *rest]))
     if cmd == "term":
         return int(herdr.term_cli(rest))

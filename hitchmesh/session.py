@@ -17,14 +17,14 @@ from pathlib import Path
 from typing import Any
 
 if __package__:
-    from . import compat, paths
+    from . import config, paths
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    from hitchmesh import compat, paths
+    from hitchmesh import config, paths
 
 
 def cache_dir() -> Path:
-    env = compat.get_env("HM_SESSION_CACHE_DIR")
+    env = config.get_env("HM_SESSION_CACHE_DIR")
     if env:
         return Path(env)
     return paths.default_session_cache_dir()

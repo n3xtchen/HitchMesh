@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 
-from .. import ports, workspace
+from ... import herdr
+from .. import workspace
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -14,7 +15,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         workdir=args.workdir,
         explicit_run_dir=args.run_dir,
     )
-    terminals = ports.get_terminal_backend().list_task_terminals(
+    terminals = herdr.list_task_terminals(
         args.task, include_finished=args.all
     )
     artifacts = workspace.list_task_artifacts(run_dir)

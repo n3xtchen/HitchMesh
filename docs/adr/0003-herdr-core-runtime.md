@@ -40,7 +40,7 @@ related:
 
 ## 3. 决策与理由
 
-选用 `herdr-core` 作为唯一终端托管底座，在 `hitchmesh/herdr.py`、`hitchmesh/wiring.py`（`TerminalBackend` 默认实现）与 `hitchmesh/orchestrator/` 之上收口全部编排操作：
+选用 `herdr-core` 作为唯一终端托管底座，在 `hitchmesh/herdr.py` 与 `hitchmesh/orchestrator/` 之上收口全部编排操作：
 
 - **全程可观测与可随时接管**：每个子代理运行在带 `hm.task` / `hm.role` 标签的托管终端中，开发者可随时通过终端或 `herdr-app` 桌面端查看进度、附着介入，而无需中断编排链路。
 - **跨 CLI 与活会话复用**：同一任务内可自由混编不同 Agent CLI 与模型档位；后续轮次可直接向存活终端派发增量指令，保留上下文与 Prompt Cache。

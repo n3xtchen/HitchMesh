@@ -8,7 +8,8 @@ import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import cli_builder, common, hooks, ports, workspace
+from ... import herdr
+from .. import cli_builder, common, hooks, workspace
 
 LauncherError = common.LauncherError
 
@@ -70,8 +71,7 @@ def _build_worker_command(
             extra_args,
         ]
     )
-    backend = ports.get_terminal_backend()
-    template_name, tmpl_warn = backend.match_template(
+    template_name, tmpl_warn = herdr.match_template(
         role=args.role,
         explicit_template=args.template,
         no_template=args.no_template,
@@ -164,8 +164,7 @@ def _apply_review_env_injection(
         "HM_ROLE": "review",
         "HM_RUN_DIR": str(review_run_dir),
     }
-    backend = ports.get_terminal_backend()
-    if backend.supports_env_injection():
+    if herdr.supports_env_injection():
         hc_env_args = [
             "--env",
             f"HM_ROLE={review_env['HM_ROLE']}",
@@ -183,7 +182,7 @@ def _apply_review_env_injection(
         ]
         return [], spawn_argv, review_env, resolved_cli, resolved_model
 
-    tmpl_specs, _ = backend.list_hc_template_specs()
+    tmpl_specs, _ = herdr.list_hc_template_specs()
     expanded_tmpl = cli_builder._expand_template_command_for_review(
         tmpl_specs.get(template_name, ""),
         prompt_text=prompt_text,
@@ -325,13 +324,12 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     )
     cfg = cli_builder.load_config(args.config)
     extra_args = list(args.extra_arg or [])
-    backend = ports.get_terminal_backend()
-    caller_env_id = ports.get_current_terminal_id()
+    caller_env_id = herdr.current_terminal_id()
     parent_id = args.parent or caller_env_id
-    caller_info = backend.get_caller_info(caller_env_id)
+    caller_info = herdr.get_caller_info(caller_env_id)
 
     effective_no_space = _resolve_no_space(args, cfg)
-    space_id, space_warn = backend.detect_herdr_space(
+    space_id, space_warn = herdr.detect_herdr_space(
         caller_info, args.space, effective_no_space
     )
     if space_warn:
@@ -407,9 +405,9 @@ def cmd_spawn(args: argparse.Namespace) -> int:
             print(shlex.join(hc_cmd))
         return 0
 
-    run_data = backend.run_json_cmd(hc_cmd)
+    run_data = herdr.run_json_cmd(hc_cmd)
     address = str(run_data.get("address") or name)
-    detail = backend.get_caller_info(address) or run_data
+    detail = herdr.get_caller_info(address) or run_data
     first_msg = detail.get("first_message") or run_data.get("first_message")
 
     _record_spawn_metadata(

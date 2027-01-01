@@ -44,7 +44,7 @@ class TestHcCaseStore(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "commit", "-q", "-m", "init"], check=True)
         (self.repo / "hello.txt").write_text("v2\n", encoding="utf-8")
 
-        self.run_dir = self.repo / ".hc-runs" / "demo-task"
+        self.run_dir = self.repo / ".hm-runs" / "demo-task"
         self.run_dir.mkdir(parents=True)
         (self.run_dir / "meta.json").write_text(
             json.dumps(
@@ -68,9 +68,9 @@ class TestHcCaseStore(unittest.TestCase):
 
     def run_cli(self, *args: str, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
-        env["HC_SUBAGENT_TMP_ROOT"] = str(self.tmp_runs)
-        env["HC_CASES_STATE_DIR"] = str(self.state_dir)
-        env["HC_CASES_LEDGER_DIR"] = str(self.ledger_dir)
+        env["HM_TMP_ROOT"] = str(self.tmp_runs)
+        env["HM_CASES_STATE_DIR"] = str(self.state_dir)
+        env["HM_CASES_LEDGER_DIR"] = str(self.ledger_dir)
         if env_extra:
             env.update(env_extra)
         return subprocess.run(
@@ -264,7 +264,7 @@ class TestHcCaseStore(unittest.TestCase):
                     "project": "demo",
                     "created_at": "2026-12-20T10:00:00Z",
                     "rel_dir": "cases/2026-12/20261220-100000__demo__old",
-                    "hc_subagent": {"commit": "", "dirty": None},
+                    "hitchmesh": {"commit": "", "dirty": None},
                 },
                 {
                     "case_id": "20261226-100000__demo__new",
@@ -272,7 +272,7 @@ class TestHcCaseStore(unittest.TestCase):
                     "project": "demo",
                     "created_at": "2026-12-26T10:00:00Z",
                     "rel_dir": "cases/2026-12/20261226-100000__demo__new",
-                    "hc_subagent": {"commit": "", "dirty": None},
+                    "hitchmesh": {"commit": "", "dirty": None},
                 },
             ],
         }
@@ -313,9 +313,9 @@ class TestHcCaseStore(unittest.TestCase):
         ext_cwd = self.root / "other-cwd"
         ext_cwd.mkdir()
         env = dict(os.environ)
-        env["HC_SUBAGENT_TMP_ROOT"] = str(self.tmp_runs)
-        env["HC_CASES_STATE_DIR"] = str(self.state_dir)
-        env["HC_CASES_LEDGER_DIR"] = str(self.ledger_dir)
+        env["HM_TMP_ROOT"] = str(self.tmp_runs)
+        env["HM_CASES_STATE_DIR"] = str(self.state_dir)
+        env["HM_CASES_LEDGER_DIR"] = str(self.ledger_dir)
         env["PYTHONPATH"] = str(REPO_ROOT)
         proc = subprocess.run(
             [

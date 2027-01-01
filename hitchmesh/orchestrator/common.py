@@ -1,8 +1,7 @@
 """Shared constants, config/path wrappers, exceptions, and low-level utilities.
 
-Zero third-party dependencies: reuses shared core modules (`compat`, `config`,
-`paths`) from the `hitchmesh` package without importing external backends or
-optional modules.
+Zero third-party dependencies: reuses shared core modules (`config`, `paths`)
+from the `hitchmesh` package without importing optional modules.
 """
 
 from __future__ import annotations
@@ -15,33 +14,31 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from .. import config
-from ..compat import (
+from ..config import (
     CASE_VERSION_KEY,
+    DEFAULT_TEMPLATE_CANDIDATES as TEMPLATE_CANDIDATES,
+    KNOWN_CLI_OVERRIDE_KEYS,
+    KNOWN_FEATURE_KEYS,
+    KNOWN_ORCHESTRATOR_KEYS as KNOWN_CONFIG_KEYS,
     LABEL_PARENT,
     LABEL_ROLE,
     LABEL_ROUND,
     LABEL_TASK,
     LABEL_WORKER,
-    PROJECT_RUNS_DIRNAME,
+    SUPPORTED_CLIS,
+    SUPPORTED_ROLES,
     TASK_ID_RE,
-    TMP_RUNS_DIRNAME,
     UNIFIED_CONFIG_SECTIONS,
     eprint,
     get_env,
     get_label_str,
+    is_feature_enabled,
     parse_env_bool,
 )
-from ..config import (
-    DEFAULT_TEMPLATE_CANDIDATES as TEMPLATE_CANDIDATES,
-    KNOWN_CLI_OVERRIDE_KEYS,
-    KNOWN_FEATURE_KEYS,
-    KNOWN_ORCHESTRATOR_KEYS as KNOWN_CONFIG_KEYS,
-    SUPPORTED_CLIS,
-    SUPPORTED_ROLES,
-    is_feature_enabled,
-)
 from ..paths import (
+    PROJECT_RUNS_DIRNAME,
     REPO_ROOT as SKILL_REPO_ROOT,
+    TMP_RUNS_DIRNAME,
     default_config_path,
     default_index_path,
     get_tmp_runs_root,

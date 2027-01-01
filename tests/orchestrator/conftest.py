@@ -11,13 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from hitchmesh import orchestrator, wiring
-
-
-@pytest.fixture(autouse=True)
-def _configure_orchestrator_wiring() -> None:
-    """Ensure default Herdr/Transcript/Archive wiring is active for each test."""
-    wiring.configure_default_orchestrator()
+from hitchmesh import orchestrator
 
 
 def cp(

@@ -1,7 +1,7 @@
 """Self-contained lifecycle hook protocol and non-blocking event dispatcher.
 
 Zero external dependencies: concrete hooks (such as archive / bundle / case_store
-integration) are registered from outside `orchestrator/` (e.g., `hitchmesh/wiring.py`).
+integration) are registered from outside `orchestrator/`.
 """
 
 from __future__ import annotations

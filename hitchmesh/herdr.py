@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import compat, config
+from . import config
 
 TERM_SUBCOMMANDS = (
     "send",
@@ -190,6 +190,50 @@ def _hc_run_supports_env() -> bool:
     return bool(re.search(r"(?:^|[\s\[,])--env(?:\s|=|,|\]|$)", combined, re.MULTILINE))
 
 
+def supports_env_injection() -> bool:
+    """Return True if the installed `hc run` supports `--env` flags."""
+    return bool(_hc_run_supports_env())
+
+
+def current_terminal_id() -> Optional[str]:
+    """Return the current Herdr terminal ID from `HC_TERMINAL_ID`, if set."""
+    val = os.environ.get("HC_TERMINAL_ID")
+    return val if val else None
+
+
+def wait_terminal(
+    addr: str, timeout_seconds: int
+) -> subprocess.CompletedProcess[str]:
+    """Block on `hc wait <addr> --json --timeout <timeout_seconds>`."""
+    return run_cmd(
+        ["hc", "wait", addr, "--json", "--timeout", str(timeout_seconds)],
+        check=False,
+    )
+
+
+def read_terminal(addr: str, lines: int) -> subprocess.CompletedProcess[str]:
+    """Read terminal output via `hc read <addr> --lines <lines>`."""
+    return run_cmd(
+        ["hc", "read", addr, "--lines", str(lines)],
+        check=False,
+    )
+
+
+def kill_terminal(addr: str) -> None:
+    """Terminate a live Herdr terminal via `hc kill <addr>`."""
+    run_cmd(["hc", "kill", addr], check=True)
+
+
+def remove_terminal(addr: str) -> Tuple[bool, str]:
+    """Remove a Herdr terminal via `hc rm <addr>`, treating exit code 3 (not_found) as ok."""
+    rm_proc = run_cmd(["hc", "rm", addr], check=False)
+    # Herdr exit code 3 = not_found (terminal may already auto-rm with parent)
+    if rm_proc.returncode in (0, 3):
+        return True, ""
+    detail = rm_proc.stderr.strip() or rm_proc.stdout.strip()
+    return False, f"hc rm {addr}: {detail}"
+
+
 def list_hc_template_specs() -> Tuple[Dict[str, str], Optional[str]]:
     """Query `hc templates --json` and return `{name: command}` plus optional warning."""
     try:
@@ -258,9 +302,9 @@ def match_template(
 
 def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, Any]]:
     """Query `hc ls --json` and return enriched terminal records for *task_id*."""
-    if not compat.TASK_ID_RE.match(task_id):
+    if not config.TASK_ID_RE.match(task_id):
         raise HerdrError(
-            f"Invalid --task '{task_id}': must match {compat.TASK_ID_RE.pattern}",
+            f"Invalid --task '{task_id}': must match {config.TASK_ID_RE.pattern}",
             exit_code=2,
         )
     cmd = ["hc", "ls", "--json"]
@@ -278,7 +322,7 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
         raw_labels = t.get("labels") if isinstance(t.get("labels"), dict) else None
         if (
             raw_labels is not None
-            and compat.get_label_str(raw_labels, compat.LABEL_TASK) != task_id
+            and config.get_label_str(raw_labels, config.LABEL_TASK) != task_id
         ):
             continue
         detail = get_caller_info(str(addr)) if addr else {}
@@ -287,7 +331,7 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
             if isinstance(detail.get("labels"), dict)
             else (raw_labels or {})
         )
-        if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
+        if config.get_label_str(labels, config.LABEL_TASK) != task_id:
             continue
         status_obj = (
             detail.get("status") if isinstance(detail.get("status"), dict) else {}
@@ -296,8 +340,8 @@ def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, 
             {
                 "address": addr,
                 "name": t.get("name"),
-                "role": compat.get_label_str(labels, compat.LABEL_ROLE, "-"),
-                "parent": compat.get_label_str(labels, compat.LABEL_PARENT)
+                "role": config.get_label_str(labels, config.LABEL_ROLE, "-"),
+                "parent": config.get_label_str(labels, config.LABEL_PARENT)
                 or t.get("parent")
                 or "-",
                 "state": detail.get("state") or t.get("state") or "-",
@@ -337,7 +381,7 @@ def list_all_hc_terminals() -> Tuple[
             labels = (
                 detail.get("labels") if isinstance(detail.get("labels"), dict) else {}
             )
-        task_id = compat.get_label_str(labels, compat.LABEL_TASK)
+        task_id = config.get_label_str(labels, config.LABEL_TASK)
         if not task_id:
             continue
         bucket = counts.setdefault(str(task_id), {"live": 0, "total": 0})
@@ -384,7 +428,7 @@ def _list_terminals_for_selector() -> list[dict[str, Any]]:
 
 
 def resolve_selector(selector: str) -> str:
-    """Resolve `<task>/<role>[/<worker>]` to a terminal ID using `hm.*` / legacy `hc.*` labels."""
+    """Resolve `<task>/<role>[/<worker>]` to a terminal ID using `hm.*` labels."""
     parts = selector.split("/")
     if len(parts) not in (2, 3) or any(not p.strip() for p in parts):
         raise SelectorError(
@@ -411,11 +455,11 @@ def resolve_selector(selector: str) -> str:
                             t = {**t, **detail}
                     except json.JSONDecodeError:
                         pass
-        if compat.get_label_str(labels, compat.LABEL_TASK) != task_id:
+        if config.get_label_str(labels, config.LABEL_TASK) != task_id:
             continue
-        if compat.get_label_str(labels, compat.LABEL_ROLE) != role:
+        if config.get_label_str(labels, config.LABEL_ROLE) != role:
             continue
-        if worker is not None and compat.get_label_str(labels, compat.LABEL_WORKER) != worker:
+        if worker is not None and config.get_label_str(labels, config.LABEL_WORKER) != worker:
             continue
         matches.append(t)
 

@@ -12,7 +12,7 @@ import subprocess
 import sys
 from typing import Any
 
-from .. import compat, herdr, paths
+from .. import config, herdr, paths
 from . import install
 
 LEGACY_HOOKS_GROUP = "hc-session"
@@ -132,7 +132,9 @@ def _check_herdr() -> list[CheckResult]:
                             continue
                         state = item.get("state")
                         labels = item.get("labels")
-                        if state == "live" and compat.has_legacy_label(labels):
+                        if state == "live" and isinstance(labels, dict) and any(
+                            k in labels for k in ("hc.task", "hc.role", "hc.parent", "hc.worker", "hc.round")
+                        ):
                             tid = str(item.get("id") or "?")
                             legacy_terms.append(tid)
                 if legacy_terms:
@@ -327,7 +329,7 @@ def _check_config_and_env() -> list[CheckResult]:
                     )
                 )
             else:
-                unknown = [k for k in raw if k not in compat.UNIFIED_CONFIG_SECTIONS]
+                unknown = [k for k in raw if k not in config.UNIFIED_CONFIG_SECTIONS]
                 if unknown:
                     results.append(
                         CheckResult(
@@ -339,12 +341,35 @@ def _check_config_and_env() -> list[CheckResult]:
                 else:
                     results.append(CheckResult("config", "ok", f"valid unified config: {cfg_path}"))
 
+    # Note: legacy env var compatibility was retired; check only known obsolete names.
+    legacy_env_names = (
+        ("HC_SUBAGENT_CONFIG", "HM_CONFIG"),
+        ("HC_CASE_STORE_CONFIG", "HM_CONFIG"),
+        ("HC_SUBAGENT_INDEX_PATH", "HM_INDEX_PATH"),
+        ("HC_SUBAGENT_RUN_DIR", "HM_RUN_DIR"),
+        ("HC_SUBAGENT_RUNS_ROOT", "HM_RUNS_ROOT"),
+        ("HC_SUBAGENT_TMP_ROOT", "HM_TMP_ROOT"),
+        ("HC_SUBAGENT_NO_SPACE", "HM_NO_SPACE"),
+        ("HC_SUBAGENT_NO_ARCHIVE", "HM_NO_ARCHIVE"),
+        ("HC_CALLER_CLI", "HM_CALLER_CLI"),
+        ("HC_DEFAULT_CLI", "HM_DEFAULT_CLI"),
+        ("HC_SESSION_CACHE_DIR", "HM_SESSION_CACHE_DIR"),
+        ("HC_SESSION_AGENT_PID", "HM_SESSION_AGENT_PID"),
+        ("HC_SESSION_BIN_DIR", "HM_BIN_DIR"),
+        ("HC_SESSION_HOOKS_CONFIG", "HM_HOOKS_CONFIG"),
+        ("HC_SESSION_HOOKS_DIR", "HM_HOOKS_DIR"),
+        ("HC_SESSION_PI_EXT_DIR", "HM_PI_EXT_DIR"),
+        ("HC_CASES_RCLONE_BIN", "HM_CASES_RCLONE_BIN"),
+        ("HC_CASES_RCLONE_REMOTE", "HM_CASES_RCLONE_REMOTE"),
+        ("HC_CASES_LEDGER_DIR", "HM_CASES_LEDGER_DIR"),
+        ("HC_CASES_STATE_DIR", "HM_CASES_STATE_DIR"),
+        ("HC_CASES_MIRROR_LEDGER", "HM_CASES_MIRROR_LEDGER"),
+    )
     legacy_vars: list[str] = []
-    for new_name, old_names in compat.LEGACY_ENV_MAP.items():
-        for old_name in old_names:
-            val = os.environ.get(old_name)
-            if val is not None and val.strip() != "":
-                legacy_vars.append(f"{old_name} -> {new_name}")
+    for old_name, new_name in legacy_env_names:
+        val = os.environ.get(old_name)
+        if val is not None and val.strip() != "":
+            legacy_vars.append(f"{old_name} -> {new_name}")
     if legacy_vars:
         results.append(
             CheckResult(

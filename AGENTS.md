@@ -17,8 +17,8 @@
 
 ## 架构与模块边界约束
 
-- **编排核心模块边界与零第三方依赖**：`hitchmesh/orchestrator/` 运行时保持零第三方依赖（`dependencies = []`），允许复用同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`（单一真源，避免重复实现配置/环境变量/路径兼容逻辑），但严禁直接导入终端后端、会话提取或归档等外部/可选模块（`herdr`、`session`、`bundle`、`case_store`、`adapters`、`wiring`），由 `tests/test_optional_deps.py` 的子进程隔离测试强制校验。
-- **依赖倒置与组合根注入**：编排核心对终端控制面、Session Transcript 提取与归档生命周期的外部依赖，统一通过 `orchestrator/ports.py`（`TerminalBackend`、`TranscriptProvider`）与 `orchestrator/hooks.py`（`LifecycleHook`）声明端口，并在组合根 `hitchmesh/wiring.py` 中装配（`configure_default_orchestrator()`）；可选模块（`bundle`、`case_store`、各 Adapter）按需懒加载并在缺失时告警降级，不得阻塞核心编排。
+- **编排核心模块边界与零第三方依赖**：`hitchmesh/orchestrator/` 运行时保持零第三方依赖（`dependencies = []`），允许复用同包基础模块 `hitchmesh.config`、`hitchmesh.paths` 与核心终端底座 `hitchmesh.herdr`（单一真源，避免重复封装与伪抽象），但严禁直接导入可选模块（`session`、`bundle`、`case_store`、`adapters`），由 `tests/test_optional_deps.py` 的子进程隔离测试强制校验。
+- **终端原语收敛与可选钩子**：对 `herdr-core`（`hc`）的子进程调用与退出码语义统一收敛在 `hitchmesh/herdr.py`，由 `hitchmesh/orchestrator/` 直接调用；后续接入第二套终端运行时（如 Rex）时再按真实双后端交集抽象。`orchestrator/hooks.py` 保留 `LifecycleHook` 协议供外部按需扩展；可选模块（`bundle`、`case_store`、各 Adapter）按需懒加载并在缺失时告警降级，不得阻塞核心编排。
 - **状态并发锁与安全删除守卫**：修改 `meta.json` 或全局 `index.json` 必须经 `hitchmesh/orchestrator/workspace.py` 的 `_file_lock`（`fcntl.flock` 排他锁）与 `common._atomic_write_text` 原子写入；删除任何运行目录前必须经过 `assert_safe_rmtree_target` 守卫（禁止删除系统/容器目录、含 `.git` 目录以及缺少 `meta.json`/`task.md` 标记的非受管自定义目录）。
 
 ## 测试编写约定

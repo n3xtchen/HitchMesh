@@ -552,10 +552,10 @@ assert r.stdout == "{{}}\\n"
         env = os.environ.copy()
         env.update(
             {
-                "HC_SESSION_BIN_DIR": str(bin_dir),
-                "HC_SESSION_HOOKS_CONFIG": str(hooks_cfg_link),
-                "HC_SESSION_HOOKS_DIR": str(hooks_dir),
-                "HC_SESSION_PI_EXT_DIR": str(pi_ext_dir),
+                "HM_BIN_DIR": str(bin_dir),
+                "HM_HOOKS_CONFIG": str(hooks_cfg_link),
+                "HM_HOOKS_DIR": str(hooks_dir),
+                "HM_PI_EXT_DIR": str(pi_ext_dir),
             }
         )
 
@@ -617,10 +617,10 @@ assert r.stdout == "{{}}\\n"
         env = os.environ.copy()
         env.update(
             {
-                "HC_SESSION_BIN_DIR": str(bin_dir),
-                "HC_SESSION_HOOKS_CONFIG": str(hooks_cfg),
-                "HC_SESSION_HOOKS_DIR": str(hooks_dir),
-                "HC_SESSION_PI_EXT_DIR": str(pi_ext_dir),
+                "HM_BIN_DIR": str(bin_dir),
+                "HM_HOOKS_CONFIG": str(hooks_cfg),
+                "HM_HOOKS_DIR": str(hooks_dir),
+                "HM_PI_EXT_DIR": str(pi_ext_dir),
             }
         )
 
@@ -660,10 +660,10 @@ assert r.stdout == "{{}}\\n"
             env = os.environ.copy()
             env.update(
                 {
-                    "HC_SESSION_BIN_DIR": str(bin_dir),
-                    "HC_SESSION_HOOKS_CONFIG": str(hooks_link),
-                    "HC_SESSION_HOOKS_DIR": str(hooks_dir),
-                    "HC_SESSION_PI_EXT_DIR": str(pi_ext_dir),
+                    "HM_BIN_DIR": str(bin_dir),
+                    "HM_HOOKS_CONFIG": str(hooks_link),
+                    "HM_HOOKS_DIR": str(hooks_dir),
+                    "HM_PI_EXT_DIR": str(pi_ext_dir),
                 }
             )
             res = subprocess.run([str(BIN_HM), "install", "hooks"], env=env, capture_output=True, text=True)

@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Any, Callable, Iterable
 
-from .. import compat, paths
+from .. import config, paths
 from ..adapters import list_adapters
 
 COMPONENTS: tuple[str, ...] = ("cli", "hooks", "mods", "skills")
@@ -37,28 +37,28 @@ class OpsUsageError(OpsError):
 
 
 def bin_dir() -> Path:
-    raw = compat.get_env("HM_BIN_DIR")
+    raw = config.get_env("HM_BIN_DIR")
     if raw and raw.strip():
         return Path(raw.strip()).expanduser()
     return Path.home() / ".local" / "bin"
 
 
 def hooks_config_path() -> Path:
-    raw = compat.get_env("HM_HOOKS_CONFIG")
+    raw = config.get_env("HM_HOOKS_CONFIG")
     if raw and raw.strip():
         return Path(raw.strip()).expanduser()
     return Path.home() / ".gemini" / "config" / "hooks.json"
 
 
 def hooks_dir() -> Path:
-    raw = compat.get_env("HM_HOOKS_DIR")
+    raw = config.get_env("HM_HOOKS_DIR")
     if raw and raw.strip():
         return Path(raw.strip()).expanduser()
     return Path.home() / ".gemini" / "config" / "hooks"
 
 
 def pi_ext_dir() -> Path:
-    raw = compat.get_env("HM_PI_EXT_DIR")
+    raw = config.get_env("HM_PI_EXT_DIR")
     if raw and raw.strip():
         return Path(raw.strip()).expanduser()
     return Path.home() / ".pi" / "agent" / "extensions"

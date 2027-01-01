@@ -10,7 +10,8 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from .. import artifacts, common, ports, workspace
+from ... import herdr
+from .. import artifacts, common, workspace
 
 LauncherError = common.LauncherError
 
@@ -97,12 +98,11 @@ def _resolve_wait_target(
     elif args.run_dir:
         run_dir = Path(args.run_dir).expanduser().resolve()
 
-    backend = ports.get_terminal_backend()
     if args.terminal:
         addr = args.terminal.strip()
         if not addr:
             raise LauncherError("--terminal must not be empty", exit_code=2)
-        info = backend.get_caller_info(addr)
+        info = herdr.get_caller_info(addr)
         labels = info.get("labels") if isinstance(info.get("labels"), dict) else {}
         role_from_label = common.get_label_str(labels, common.LABEL_ROLE)
         resolved_role = args.role or (role_from_label if role_from_label else None)
@@ -113,7 +113,7 @@ def _resolve_wait_target(
             "Either --terminal or --task is required for wait", exit_code=2
         )
 
-    terminals = backend.list_task_terminals(args.task, include_finished=True)
+    terminals = herdr.list_task_terminals(args.task, include_finished=True)
     if args.role:
         terminals = [t for t in terminals if t.get("role") == args.role]
 
@@ -145,7 +145,7 @@ def _resolve_wait_target(
         )
 
     addr = str(chosen.get("address") or "")
-    info = backend.get_caller_info(addr) or chosen
+    info = herdr.get_caller_info(addr) or chosen
     resolved_role = args.role or (
         str(chosen["role"]) if chosen.get("role") and chosen["role"] != "-" else None
     )
@@ -198,7 +198,6 @@ def _wait_until_settled(
     Mutates `result` with state/status/reason/diagnostic on failure.
     Returns True if settled (live + idle/done), False if wait terminated with an error.
     """
-    backend = ports.get_terminal_backend()
     start_mono = time.monotonic()
     deadline = start_mono + timeout
     auth_grace_deadline = start_mono + auth_grace
@@ -214,7 +213,7 @@ def _wait_until_settled(
             return False
 
         remaining = max(1, int(math.ceil(rem_float)))
-        proc = backend.wait_terminal(addr, remaining)
+        proc = herdr.wait_terminal(addr, remaining)
         raw_out = proc.stdout.strip()
         payload: Dict[str, Any] = {}
         if raw_out:
@@ -264,7 +263,7 @@ def _wait_until_settled(
 
         # Enrich from `hc get <addr> --json` when `state` is missing or blocked lacks detail
         if not state or (status_state == "blocked" and not detail_text):
-            live_info = backend.get_caller_info(addr)
+            live_info = herdr.get_caller_info(addr)
             if live_info:
                 l_state, l_status, _, l_detail = _extract_wait_state(live_info)
                 if not state and l_state:
@@ -378,7 +377,7 @@ def _capture_review(
     """
     base_checks = dict(disk_checks) if disk_checks is not None else {}
 
-    read_proc = ports.get_terminal_backend().read_terminal(addr, read_lines)
+    read_proc = herdr.read_terminal(addr, read_lines)
     if read_proc.returncode != 0:
         detail = read_proc.stderr.strip() or read_proc.stdout.strip()
         result["reason"] = "capture_read_failed"

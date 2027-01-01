@@ -15,8 +15,20 @@ import sys
 import time
 from typing import Any, Callable
 
-from .. import compat, paths
+from .. import paths
 from . import doctor, install
+
+
+def _legacy_orchestrator_config_path(cfg_home: Path) -> Path:
+    return cfg_home / "hc-subagent" / "config.json"
+
+
+def _legacy_case_store_config_path(cfg_home: Path) -> Path:
+    return cfg_home / "hc-case-store" / "config.json"
+
+
+def _legacy_index_path(state_home: Path) -> Path:
+    return state_home / "hc-subagent" / "index.json"
 
 LEGACY_CLI_NAME = "hc-session"
 LEGACY_AGY_HOOK_NAME = "hc-session-agy.sh"
@@ -284,7 +296,7 @@ def plan_migration() -> list[AssetItem]:
                 )
             )
 
-    old_orch = compat.legacy_orchestrator_config_path(cfg_home)
+    old_orch = _legacy_orchestrator_config_path(cfg_home)
     orch_blocked = None
     orch_action = "skip (not present)"
     if old_orch.is_file():
@@ -310,7 +322,7 @@ def plan_migration() -> list[AssetItem]:
         )
     )
 
-    old_cs = compat.legacy_case_store_config_path(cfg_home)
+    old_cs = _legacy_case_store_config_path(cfg_home)
     cs_blocked = None
     cs_action = "skip (not present)"
     if old_cs.is_file():
@@ -336,7 +348,7 @@ def plan_migration() -> list[AssetItem]:
         )
     )
 
-    old_idx = compat.legacy_index_path(state_home)
+    old_idx = _legacy_index_path(state_home)
     new_idx = paths.default_index_path()
     idx_action = "skip (not present)"
     if old_idx.is_file():
@@ -560,8 +572,8 @@ def run_migrate(
     try:
         # 1. Merge configs without deleting source files.
         cfg_home = paths.xdg_config_home()
-        old_orch = compat.legacy_orchestrator_config_path(cfg_home)
-        old_cs = compat.legacy_case_store_config_path(cfg_home)
+        old_orch = _legacy_orchestrator_config_path(cfg_home)
+        old_cs = _legacy_case_store_config_path(cfg_home)
         new_cfg_path = paths.default_config_path()
 
         if old_orch.is_file() or old_cs.is_file():
@@ -606,7 +618,7 @@ def run_migrate(
 
         # 2. Copy legacy index & cases without deleting source.
         state_home = paths.xdg_state_home()
-        old_idx = compat.legacy_index_path(state_home)
+        old_idx = _legacy_index_path(state_home)
         new_idx = paths.default_index_path()
         if old_idx.is_file() and not new_idx.exists():
             new_idx.parent.mkdir(parents=True, exist_ok=True)

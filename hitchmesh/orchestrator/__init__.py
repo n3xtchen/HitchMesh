@@ -1,8 +1,7 @@
 """Orchestrator package for HitchMesh workflows (zero third-party dependencies).
 
-Layered architecture (reuses shared `compat`/`config`/`paths`; decoupled from backends & optional modules):
+Layered architecture (reuses shared `config`/`paths`/`herdr`; decoupled from optional modules):
   - common.py:      Shared constants, config/path wrappers, LauncherError, and atomic I/O
-  - ports.py:       Dependency-inversion Protocol (TerminalBackend)
   - hooks.py:       LifecycleHook Protocol and non-blocking event dispatcher
   - workspace.py:   Task runtime dir resolution, meta.json, global index.json, scan_run_entries, task.md
   - cli_builder.py: Config loading, caller CLI/model inference, and multi-CLI argv builders
@@ -13,9 +12,9 @@ Layered architecture (reuses shared `compat`/`config`/`paths`; decoupled from ba
 
 from __future__ import annotations
 
-from typing import Any, Optional, Sequence
+from typing import Optional, Sequence
 
-from . import artifacts, cli_builder, common, hooks, parser, ports, workspace
+from . import artifacts, cli_builder, common, hooks, parser, workspace
 from .artifacts import validate_artifact_content
 from .cli_builder import (
     build_cli_command,
@@ -66,12 +65,6 @@ from .hooks import (
     register_hook,
 )
 from .parser import build_parser, main
-from .ports import (
-    TerminalBackend,
-    get_current_terminal_id,
-    get_terminal_backend,
-    set_terminal_backend,
-)
 from .workspace import (
     TMP_RUNS_ROOT,
     assert_safe_rmtree_target,
@@ -94,17 +87,11 @@ from .workspace import (
     write_review_target_pointer,
 )
 
-_UNSET = object()
-
-
 def configure(
     *,
-    backend: Any = _UNSET,
     lifecycle_hooks: Optional[Sequence[LifecycleHook]] = None,
 ) -> None:
-    """Wire external implementations into the self-contained orchestrator."""
-    if backend is not _UNSET:
-        set_terminal_backend(backend)
+    """Wire optional lifecycle hooks into the orchestrator."""
     if lifecycle_hooks is not None:
         clear_hooks()
         for hook in lifecycle_hooks:
@@ -118,14 +105,9 @@ __all__ = [
     "common",
     "hooks",
     "parser",
-    "ports",
     "workspace",
-    # Wiring & Ports
+    # Wiring
     "configure",
-    "TerminalBackend",
-    "set_terminal_backend",
-    "get_terminal_backend",
-    "get_current_terminal_id",
     # Entrypoints
     "build_parser",
     "main",

@@ -1,12 +1,10 @@
-"""Unified configuration loading for HitchMesh (`~/.config/hitchmesh/config.json`).
+"""Unified configuration, shared contract constants, and env helpers for HitchMesh.
 
-Loading priority (ADR-0002 section 5.3):
+Loading priority for `~/.config/hitchmesh/config.json`:
   1. Explicit `--config <path>` (error exit code 2 if missing)
-  2. `HM_CONFIG` (with legacy fallback via `compat`;
-     error exit code 2 if set but missing)
+  2. `HM_CONFIG` (error exit code 2 if set but missing)
   3. Default unified path `${XDG_CONFIG_HOME:-~/.config}/hitchmesh/config.json`
-  4. Legacy split-config fallback via `compat` (with deprecation warning)
-  5. Built-in defaults
+  4. Built-in defaults
 """
 
 from __future__ import annotations
@@ -14,9 +12,81 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-from typing import Any
+import re
+import sys
+from typing import Any, Mapping
 
-from . import compat, paths
+from . import paths
+
+TASK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+LABEL_TASK = "hm.task"
+LABEL_ROLE = "hm.role"
+LABEL_PARENT = "hm.parent"
+LABEL_WORKER = "hm.worker"
+LABEL_ROUND = "hm.round"
+
+CASE_VERSION_KEY = "hitchmesh"
+UNIFIED_CONFIG_SECTIONS: tuple[str, ...] = ("orchestrator", "case_store", "features")
+
+
+def eprint(msg: str) -> None:
+    """Write a message to stderr."""
+    print(msg, file=sys.stderr)
+
+
+def get_label(
+    labels: Mapping[str, Any] | None,
+    key: str,
+    default: Any = None,
+) -> Any:
+    """Read a terminal label value if present and non-empty."""
+    if not isinstance(labels, Mapping):
+        return default
+    if key in labels and labels[key] not in (None, ""):
+        return labels[key]
+    return default
+
+
+def get_label_str(
+    labels: Mapping[str, Any] | None, key: str, default: str = ""
+) -> str:
+    """Read a terminal label as a string."""
+    val = get_label(labels, key, None)
+    return str(val) if val not in (None, "") else default
+
+
+def get_env(name: str, default: str | None = None) -> str | None:
+    """Read a non-empty environment variable, returning *default* if unset/blank."""
+    val = os.environ.get(name)
+    if val is not None and val.strip() != "":
+        return val
+    return default
+
+
+def parse_env_bool(name: str) -> bool | None:
+    """Parse a boolean environment variable (`1/0/true/false/yes/no/on/off`)."""
+    raw = get_env(name)
+    if raw is None:
+        return None
+    lowered = raw.strip().lower()
+    if lowered in ("1", "true", "yes", "on"):
+        return True
+    if lowered in ("0", "false", "no", "off"):
+        return False
+    eprint(
+        f"warning: invalid boolean {name}='{raw}' "
+        "(expected 1/0/true/false/yes/no/on/off); ignoring"
+    )
+    return None
+
+
+def get_case_version_info(manifest_or_entry: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Read HitchMesh version metadata from `case.json` or index entry."""
+    if not isinstance(manifest_or_entry, Mapping):
+        return {}
+    val = manifest_or_entry.get(CASE_VERSION_KEY)
+    return val if isinstance(val, dict) else {}
 
 SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
 SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
@@ -49,9 +119,6 @@ def default_case_store_config() -> dict[str, Any]:
         "sweep_idle_minutes": 30,
         "spool_keep_days": 14,
     }
-
-
-_eprint = compat.eprint
 
 
 class ConfigError(Exception):
@@ -106,7 +173,7 @@ def validate_orchestrator_section(
     """Validate and normalize the `orchestrator` section of unified config."""
     for key in data:
         if key not in KNOWN_ORCHESTRATOR_KEYS:
-            _eprint(f"warning: unknown config key '{key}' in {source_path}; ignoring")
+            eprint(f"warning: unknown config key '{key}' in {source_path}; ignoring")
 
     validated: dict[str, Any] = {}
 
@@ -136,7 +203,7 @@ def validate_orchestrator_section(
         tc: dict[str, list[str]] = {}
         for role_key, cand_list in raw_tc.items():
             if role_key not in SUPPORTED_ROLES:
-                _eprint(
+                eprint(
                     f"warning: unknown role '{role_key}' in config template_candidates "
                     f"(supported: {', '.join(SUPPORTED_ROLES)})"
                 )
@@ -160,14 +227,14 @@ def validate_orchestrator_section(
                     exit_code=2,
                 )
             if cli_key not in SUPPORTED_CLIS:
-                _eprint(
+                eprint(
                     f"warning: unknown CLI '{cli_key}' in config cli_overrides "
                     f"(supported: {', '.join(SUPPORTED_CLIS)})"
                 )
             entry: dict[str, list[str]] = {}
             for sub_key, sub_val in override_obj.items():
                 if sub_key not in KNOWN_CLI_OVERRIDE_KEYS:
-                    _eprint(
+                    eprint(
                         f"warning: unknown key 'cli_overrides.{cli_key}.{sub_key}' in config; ignoring"
                     )
                     continue
@@ -183,25 +250,14 @@ def validate_orchestrator_section(
 def _wrap_unified_from_data(
     raw: dict[str, Any],
     cfg_path: Path,
-    *,
-    legacy_section_hint: str | None = None,
 ) -> dict[str, Any]:
-    """Normalize either a unified `{orchestrator, case_store}` dict or legacy single-section dict."""
-    if compat.is_legacy_single_section_config(raw):
-        target_section = legacy_section_hint or "orchestrator"
-        compat.warn_once(
-            f"config:single_section:{cfg_path}",
-            f"config file '{cfg_path}' uses legacy single-section format; "
-            f"auto-wrapping under '{target_section}' (migrate to unified config.json)",
-        )
-        return {target_section: raw}
-
+    """Validate top-level sections of a unified `{orchestrator, case_store, features}` dict."""
     for key in raw:
-        if key not in compat.UNIFIED_CONFIG_SECTIONS:
-            _eprint(f"warning: unknown top-level config key '{key}' in {cfg_path}; ignoring")
+        if key not in UNIFIED_CONFIG_SECTIONS:
+            eprint(f"warning: unknown top-level config key '{key}' in {cfg_path}; ignoring")
 
     result: dict[str, Any] = {}
-    for section in compat.UNIFIED_CONFIG_SECTIONS:
+    for section in UNIFIED_CONFIG_SECTIONS:
         if section in raw:
             val = raw[section]
             if not isinstance(val, dict):
@@ -215,13 +271,8 @@ def _wrap_unified_from_data(
 
 def load_unified_config(
     explicit_path: str | None = None,
-    *,
-    default_section_hint: str = "orchestrator",
 ) -> tuple[dict[str, Any], Path | None]:
-    """Load unified config and return `(sections_dict, primary_source_path)`.
-
-    `sections_dict` may contain `'orchestrator'` and/or `'case_store'` dicts.
-    """
+    """Load unified config and return `(sections_dict, primary_source_path)`."""
     if explicit_path is not None:
         if not explicit_path.strip():
             raise ConfigError("Invalid --config: path must not be empty", exit_code=2)
@@ -229,103 +280,27 @@ def load_unified_config(
         if not cfg_path.exists():
             raise ConfigError(f"Config file not found: {cfg_path}", exit_code=2)
         raw = _load_json_dict_strict(cfg_path)
-        return _wrap_unified_from_data(raw, cfg_path, legacy_section_hint=default_section_hint), cfg_path
+        return _wrap_unified_from_data(raw, cfg_path), cfg_path
 
-    # Check only the unified env var first; do not let one legacy split var shadow the other.
-    raw_hm_cfg = os.environ.get("HM_CONFIG")
-    hm_cfg_val = raw_hm_cfg.strip() if raw_hm_cfg is not None and raw_hm_cfg.strip() != "" else None
+    hm_cfg_val = get_env("HM_CONFIG")
     if hm_cfg_val is not None:
-        cfg_path = Path(hm_cfg_val).expanduser()
+        cfg_path = Path(hm_cfg_val.strip()).expanduser()
         if not cfg_path.exists():
             raise ConfigError(f"Config file not found: {cfg_path}", exit_code=2)
         raw = _load_json_dict_strict(cfg_path)
-        return _wrap_unified_from_data(raw, cfg_path, legacy_section_hint=default_section_hint), cfg_path
-
-    # If caller requested a specific section, honor only its own legacy env var.
-    if default_section_hint is not None:
-        legacy_var = compat.LEGACY_SECTION_ENV_MAP.get(default_section_hint)
-        if legacy_var:
-            legacy_val = os.environ.get(legacy_var)
-            if legacy_val is not None and legacy_val.strip() != "":
-                compat.warn_once(
-                    f"env:{legacy_var}",
-                    f"environment variable '{legacy_var}' is deprecated; use 'HM_CONFIG' instead",
-                )
-                cfg_path = Path(legacy_val.strip()).expanduser()
-                if not cfg_path.exists():
-                    raise ConfigError(f"Config file not found: {cfg_path}", exit_code=2)
-                raw = _load_json_dict_strict(cfg_path)
-                return _wrap_unified_from_data(raw, cfg_path, legacy_section_hint=default_section_hint), cfg_path
-    else:
-        # Caller requested all sections: merge both legacy env vars if set.
-        merged_env: dict[str, Any] = {}
-        env_used_path: Path | None = None
-        for section, legacy_var in compat.LEGACY_SECTION_ENV_MAP.items():
-            legacy_val = os.environ.get(legacy_var)
-            if legacy_val is not None and legacy_val.strip() != "":
-                compat.warn_once(
-                    f"env:{legacy_var}",
-                    f"environment variable '{legacy_var}' is deprecated; use 'HM_CONFIG' instead",
-                )
-                cfg_path = Path(legacy_val.strip()).expanduser()
-                if not cfg_path.exists():
-                    raise ConfigError(f"Config file not found: {cfg_path}", exit_code=2)
-                raw = _load_json_dict_strict(cfg_path)
-                wrapped = _wrap_unified_from_data(raw, cfg_path, legacy_section_hint=section)
-                if section in wrapped:
-                    merged_env[section] = wrapped[section]
-                elif env_used_path is None:
-                    merged_env.update(wrapped)
-                if env_used_path is None:
-                    env_used_path = cfg_path
-        if merged_env:
-            return merged_env, env_used_path
+        return _wrap_unified_from_data(raw, cfg_path), cfg_path
 
     default_path = paths.default_config_path()
     if default_path.exists():
         raw = _load_json_dict_strict(default_path)
-        return _wrap_unified_from_data(raw, default_path, legacy_section_hint=default_section_hint), default_path
+        return _wrap_unified_from_data(raw, default_path), default_path
 
-    # Legacy fallback: read only the old split config(s) relevant to the requested section.
-    merged: dict[str, Any] = {}
-    used_path: Path | None = None
-    cfg_home = paths.xdg_config_home()
-
-    if default_section_hint in (None, "orchestrator"):
-        legacy_orch = compat.legacy_orchestrator_config_path(cfg_home)
-        if legacy_orch.is_file():
-            compat.warn_once(
-                f"config:legacy_file:{legacy_orch}",
-                f"legacy config '{legacy_orch}' is deprecated; migrate to '{default_path}'",
-            )
-            raw_orch = _load_json_dict_strict(legacy_orch)
-            wrapped_orch = _wrap_unified_from_data(raw_orch, legacy_orch, legacy_section_hint="orchestrator")
-            merged.update(wrapped_orch)
-            used_path = legacy_orch
-
-    if default_section_hint in (None, "case_store"):
-        legacy_cs = compat.legacy_case_store_config_path(cfg_home)
-        if legacy_cs.is_file():
-            compat.warn_once(
-                f"config:legacy_file:{legacy_cs}",
-                f"legacy config '{legacy_cs}' is deprecated; migrate to '{default_path}'",
-            )
-            raw_cs = _load_json_dict_strict(legacy_cs)
-            wrapped_cs = _wrap_unified_from_data(raw_cs, legacy_cs, legacy_section_hint="case_store")
-            if "case_store" in wrapped_cs:
-                merged["case_store"] = wrapped_cs["case_store"]
-            if used_path is None:
-                used_path = legacy_cs
-
-    return merged, used_path
+    return {}, None
 
 
 def load_orchestrator_config(explicit_path: str | None = None) -> dict[str, Any]:
     """Load and validate the `orchestrator` config section."""
-    sections, src_path = load_unified_config(
-        explicit_path=explicit_path,
-        default_section_hint="orchestrator",
-    )
+    sections, src_path = load_unified_config(explicit_path=explicit_path)
     orch_raw = sections.get("orchestrator")
     if not isinstance(orch_raw, dict):
         return {}
@@ -335,27 +310,24 @@ def load_orchestrator_config(explicit_path: str | None = None) -> dict[str, Any]
 def load_case_store_config(explicit_path: str | None = None) -> dict[str, Any]:
     """Load the `case_store` config section with defaults and env overrides."""
     cfg = default_case_store_config()
-    sections, _ = load_unified_config(
-        explicit_path=explicit_path,
-        default_section_hint="case_store",
-    )
+    sections, _ = load_unified_config(explicit_path=explicit_path)
     cs_raw = sections.get("case_store")
     if isinstance(cs_raw, dict):
         cfg.update(cs_raw)
 
-    rclone_bin = compat.get_env("HM_CASES_RCLONE_BIN")
+    rclone_bin = get_env("HM_CASES_RCLONE_BIN")
     if rclone_bin:
         cfg["rclone_bin"] = rclone_bin.strip()
-    rclone_remote = compat.get_env("HM_CASES_RCLONE_REMOTE")
+    rclone_remote = get_env("HM_CASES_RCLONE_REMOTE")
     if rclone_remote:
         cfg["rclone_remote"] = rclone_remote.strip()
-    ledger_dir = compat.get_env("HM_CASES_LEDGER_DIR")
+    ledger_dir = get_env("HM_CASES_LEDGER_DIR")
     if ledger_dir:
         cfg["ledger_dir"] = ledger_dir.strip()
-    state_dir = compat.get_env("HM_CASES_STATE_DIR")
+    state_dir = get_env("HM_CASES_STATE_DIR")
     if state_dir:
         cfg["state_dir"] = state_dir.strip()
-    env_mirror = compat.parse_env_bool("HM_CASES_MIRROR_LEDGER")
+    env_mirror = parse_env_bool("HM_CASES_MIRROR_LEDGER")
     if env_mirror is not None:
         cfg["mirror_ledger"] = env_mirror
 
@@ -370,7 +342,7 @@ def validate_features_section(
     validated: dict[str, bool] = {}
     for key, val in data.items():
         if key not in KNOWN_FEATURE_KEYS:
-            _eprint(f"warning: unknown feature flag '{key}' in {source_path}; ignoring")
+            eprint(f"warning: unknown feature flag '{key}' in {source_path}; ignoring")
             continue
         if not isinstance(val, bool):
             raise ConfigError(
@@ -383,10 +355,7 @@ def validate_features_section(
 
 def load_features_config(explicit_path: str | None = None) -> dict[str, bool]:
     """Load and validate the optional `features` config section."""
-    sections, src_path = load_unified_config(
-        explicit_path=explicit_path,
-        default_section_hint=None,
-    )
+    sections, src_path = load_unified_config(explicit_path=explicit_path)
     feat_raw = sections.get("features")
     if not isinstance(feat_raw, dict):
         return {}
@@ -405,28 +374,25 @@ def is_feature_enabled(
     """Resolve whether an optional feature is enabled.
 
     Precedence (highest to lowest):
-      1. `disable_env_var` when truthy (e.g. legacy `HM_NO_ARCHIVE=1`) -> False
+      1. `disable_env_var` when truthy (e.g. `HM_NO_ARCHIVE=1`) -> False
       2. `env_var` when explicitly set (e.g. `HM_ARCHIVE=1` / `0`)
       3. `features.<feature_name>` in unified `config.json`
       4. Presence of `fallback_if_section_present` in `config.json` -> True
       5. `default`
     """
     if disable_env_var:
-        disabled = compat.parse_env_bool(disable_env_var)
+        disabled = parse_env_bool(disable_env_var)
         if disabled:
             return False
 
-    env_override = compat.parse_env_bool(env_var)
+    env_override = parse_env_bool(env_var)
     if env_override is not None:
         return env_override
 
     try:
-        sections, src_path = load_unified_config(
-            explicit_path=explicit_path,
-            default_section_hint=None,
-        )
+        sections, src_path = load_unified_config(explicit_path=explicit_path)
     except ConfigError as exc:
-        _eprint(f"warning: failed to load feature flag '{feature_name}': {exc.message}")
+        eprint(f"warning: failed to load feature flag '{feature_name}': {exc.message}")
         return default
 
     feat_raw = sections.get("features")
@@ -438,7 +404,7 @@ def is_feature_enabled(
             if feature_name in validated:
                 return validated[feature_name]
         except ConfigError as exc:
-            _eprint(f"warning: {exc.message}; using default for '{feature_name}'")
+            eprint(f"warning: {exc.message}; using default for '{feature_name}'")
 
     if fallback_if_section_present and isinstance(
         sections.get(fallback_if_section_present), dict

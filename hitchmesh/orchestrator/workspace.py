@@ -16,8 +16,8 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
-from .. import compat
-from . import common, ports
+from .. import herdr, paths
+from . import common
 
 LauncherError = common.LauncherError
 
@@ -47,7 +47,7 @@ TMP_RUNS_ROOT = get_tmp_runs_root()
 
 def _iter_tmp_runs_roots() -> List[Path]:
     """Return deduplicated candidate temp runs roots for lookup and protection."""
-    return compat.iter_tmp_runs_roots(
+    return paths.iter_tmp_runs_roots(
         get_tmp_runs_root(),
         system_tmp=common.system_tmp_dir(),
     )
@@ -159,7 +159,7 @@ def resolve_existing_task_dir(
 def _is_under_managed_runs_container(resolved: Path) -> bool:
     """Return True if resolved is a direct child of a managed `.hm-runs/` or `hm-runs/` container."""
     parent = resolved.parent
-    if compat.is_protected_runs_dirname(parent.name) or parent.name in compat.TMP_RUNS_DIRNAMES:
+    if parent.name in (paths.PROJECT_RUNS_DIRNAME, paths.TMP_RUNS_DIRNAME):
         return True
     for root in _iter_tmp_runs_roots():
         if parent == root.resolve():
@@ -178,7 +178,7 @@ def assert_safe_rmtree_target(target: Path) -> None:
     }
     for root in _iter_tmp_runs_roots():
         forbidden.add(root.resolve())
-    protected_names = {*compat.PROJECT_RUNS_DIRNAMES, *compat.TMP_RUNS_DIRNAMES}
+    protected_names = {paths.PROJECT_RUNS_DIRNAME, paths.TMP_RUNS_DIRNAME}
     if resolved in forbidden or resolved.name in protected_names:
         raise LauncherError(
             f"Refusing to remove protected directory: {resolved}", exit_code=2
@@ -642,8 +642,8 @@ def scan_run_entries(
                 roots.append((tmp_root, "tmp"))
 
     try:
-        hc_counts, hc_warn = ports.get_terminal_backend().list_all_hc_terminals()
-    except LauncherError as exc:
+        hc_counts, hc_warn = herdr.list_all_hc_terminals()
+    except (LauncherError, herdr.HerdrError) as exc:
         hc_counts, hc_warn = None, exc.message
 
     now = datetime.now(timezone.utc)

@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from hitchmesh import cli, compat, paths
+from hitchmesh import cli, paths
 from hitchmesh.ops import doctor, install, migrate
 
 
@@ -37,12 +37,32 @@ class TestOps(unittest.TestCase):
             clear=False,
         )
         self.env_patch.start()
-        compat.reset_warnings()
         # Strip inherited env vars that could interfere with isolated doctor/config tests.
         os.environ.pop("HM_CONFIG", None)
-        for old_names in compat.LEGACY_ENV_MAP.values():
-            for old_name in old_names:
-                os.environ.pop(old_name, None)
+        for old_name in (
+            "HC_SUBAGENT_CONFIG",
+            "HC_CASE_STORE_CONFIG",
+            "HC_SUBAGENT_INDEX_PATH",
+            "HC_SUBAGENT_RUN_DIR",
+            "HC_SUBAGENT_RUNS_ROOT",
+            "HC_SUBAGENT_TMP_ROOT",
+            "HC_SUBAGENT_NO_SPACE",
+            "HC_SUBAGENT_NO_ARCHIVE",
+            "HC_CALLER_CLI",
+            "HC_DEFAULT_CLI",
+            "HC_SESSION_CACHE_DIR",
+            "HC_SESSION_AGENT_PID",
+            "HC_SESSION_BIN_DIR",
+            "HC_SESSION_HOOKS_CONFIG",
+            "HC_SESSION_HOOKS_DIR",
+            "HC_SESSION_PI_EXT_DIR",
+            "HC_CASES_RCLONE_BIN",
+            "HC_CASES_RCLONE_REMOTE",
+            "HC_CASES_LEDGER_DIR",
+            "HC_CASES_STATE_DIR",
+            "HC_CASES_MIRROR_LEDGER",
+        ):
+            os.environ.pop(old_name, None)
 
     def tearDown(self) -> None:
         self.env_patch.stop()
@@ -200,6 +220,41 @@ class TestOps(unittest.TestCase):
         self.assertEqual(by_name["legacy:hooks.json"]["status"], "fail")
         self.assertEqual(by_name["config"]["status"], "fail")
         self.assertEqual(by_name["legacy:env"]["status"], "warn")
+
+    def test_doctor_detects_legacy_hc_cases_env_vars(self) -> None:
+        install.run_install(out=lambda _s: None)
+        fake_bin, fake_hc = self._make_fake_hc("[]")
+        legacy_cases_vars = {
+            "HC_CASES_RCLONE_BIN": "/usr/bin/rclone",
+            "HC_CASES_RCLONE_REMOTE": "gdrive:old-cases",
+            "HC_CASES_LEDGER_DIR": "/tmp/ledger",
+            "HC_CASES_STATE_DIR": "/tmp/state",
+            "HC_CASES_MIRROR_LEDGER": "1",
+        }
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{self.home / '.local' / 'bin'}:{fake_bin}",
+                "HC_BIN": str(fake_hc),
+                **legacy_cases_vars,
+            },
+        ):
+            buf = io.StringIO()
+            rc = doctor.run_doctor(as_json=True, stream=buf)
+        self.assertEqual(rc, 0, buf.getvalue())
+        payload = json.loads(buf.getvalue())
+        by_name = {c["name"]: c for c in payload["checks"]}
+        self.assertIn("legacy:env", by_name)
+        self.assertEqual(by_name["legacy:env"]["status"], "warn")
+        detail = by_name["legacy:env"]["detail"]
+        for old_name, new_name in (
+            ("HC_CASES_RCLONE_BIN", "HM_CASES_RCLONE_BIN"),
+            ("HC_CASES_RCLONE_REMOTE", "HM_CASES_RCLONE_REMOTE"),
+            ("HC_CASES_LEDGER_DIR", "HM_CASES_LEDGER_DIR"),
+            ("HC_CASES_STATE_DIR", "HM_CASES_STATE_DIR"),
+            ("HC_CASES_MIRROR_LEDGER", "HM_CASES_MIRROR_LEDGER"),
+        ):
+            self.assertIn(f"{old_name} -> {new_name}", detail)
 
     def test_doctor_handles_non_list_hc_ls_json(self) -> None:
         install.run_install(out=lambda _s: None)

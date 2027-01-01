@@ -27,7 +27,7 @@ import time
 from typing import Any
 import zipfile
 
-from . import bundle, compat, config, herdr, paths
+from . import bundle, config, herdr, paths
 
 REPO_ROOT = paths.REPO_ROOT
 
@@ -466,7 +466,7 @@ def build_summary_markdown(
     run_dir: Path | None,
     bundle_zip: Path,
 ) -> str:
-    hm_ver = compat.get_case_version_info(case_manifest)
+    hm_ver = config.get_case_version_info(case_manifest)
     summary = case_manifest.get("run_summary") if isinstance(case_manifest.get("run_summary"), dict) else {}
     lines = [
         f"# 案例摘要：{case_id}",
@@ -510,7 +510,7 @@ def build_summary_markdown(
 
 
 def make_index_entry(case_id: str, project: str, rel_dir: str, case_manifest: dict[str, Any]) -> dict[str, Any]:
-    hm_ver = compat.get_case_version_info(case_manifest)
+    hm_ver = config.get_case_version_info(case_manifest)
     summary = case_manifest.get("run_summary") if isinstance(case_manifest.get("run_summary"), dict) else {}
     sessions = case_manifest.get("sessions") if isinstance(case_manifest.get("sessions"), list) else []
     return {
@@ -520,7 +520,7 @@ def make_index_entry(case_id: str, project: str, rel_dir: str, case_manifest: di
         "created_at": case_manifest.get("created_at") or utc_now_iso(),
         "rel_dir": rel_dir,
         "preset": case_manifest.get("preset") or "full",
-        compat.CASE_VERSION_KEY: {
+        config.CASE_VERSION_KEY: {
             "commit": hm_ver.get("commit"),
             "branch": hm_ver.get("branch"),
             "dirty": hm_ver.get("dirty"),
@@ -754,7 +754,7 @@ def list_live_hc_tasks() -> set[str] | None:
         if not isinstance(t, dict):
             continue
         labels = t.get("labels")
-        task_id = compat.get_label_str(labels, compat.LABEL_TASK)
+        task_id = config.get_label_str(labels, config.LABEL_TASK)
         if task_id:
             tasks.add(task_id)
     return tasks
@@ -881,7 +881,7 @@ def classify_cases_for_issue(
             continue
 
         matched = False
-        hm_ver = compat.get_case_version_info(entry)
+        hm_ver = config.get_case_version_info(entry)
         case_commit = str(hm_ver.get("commit") or "").strip()
         case_dirty = hm_ver.get("dirty")
         if fix_commit and case_commit and case_dirty is False:
@@ -1004,7 +1004,7 @@ def cmd_archive(args: argparse.Namespace) -> int:
         "spool_dir": str(spool_dir),
         "upload_status": upload_status,
         "message": upload_msg,
-        compat.CASE_VERSION_KEY: compat.get_case_version_info(case_manifest),
+        config.CASE_VERSION_KEY: config.get_case_version_info(case_manifest),
     }
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
@@ -1079,7 +1079,7 @@ def cmd_sweep(args: argparse.Namespace) -> int:
             }
         )
 
-    for tmp_root in compat.iter_tmp_runs_roots(
+    for tmp_root in paths.iter_tmp_runs_roots(
         get_tmp_runs_root(), system_tmp=paths.system_tmp_dir()
     ):
         if tmp_root.is_dir():
@@ -1202,7 +1202,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         if args.task and str(c.get("task_id") or "") != args.task:
             continue
         if args.commit:
-            hm_ver = compat.get_case_version_info(c)
+            hm_ver = config.get_case_version_info(c)
             if not str(hm_ver.get("commit") or "").startswith(args.commit):
                 continue
         filtered.append(c)
@@ -1213,7 +1213,7 @@ def cmd_list(args: argparse.Namespace) -> int:
         if not filtered:
             print("No cases found.")
         for c in filtered:
-            hm_ver = compat.get_case_version_info(c)
+            hm_ver = config.get_case_version_info(c)
             commit = (str(hm_ver.get("commit") or "-"))[:10]
             print(
                 f"{c.get('case_id')}  project={c.get('project')}  task={c.get('task_id')}  "
