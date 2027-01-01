@@ -8,6 +8,7 @@ via `hitchmesh/cli.py`).
 
 from __future__ import annotations
 
+import os
 import subprocess
 from typing import Any, Dict, List, Optional, Protocol, Tuple
 
@@ -96,6 +97,15 @@ def get_terminal_backend() -> TerminalBackend:
             exit_code=2,
         )
     return _TERMINAL_BACKEND
+
+
+def get_current_terminal_id() -> Optional[str]:
+    """Return current terminal ID via the active backend, falling back to HC_TERMINAL_ID."""
+    backend = _TERMINAL_BACKEND
+    if backend is not None and hasattr(backend, "current_terminal_id"):
+        return backend.current_terminal_id()
+    val = os.environ.get("HC_TERMINAL_ID")
+    return val if val else None
 
 
 def set_transcript_provider(provider: Optional[TranscriptProvider]) -> None:

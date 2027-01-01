@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
 import shutil
 from typing import Any, Dict, List, Optional
@@ -22,11 +21,7 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         )
 
     backend = ports.get_terminal_backend()
-    self_id = (
-        backend.current_terminal_id()
-        if hasattr(backend, "current_terminal_id")
-        else os.environ.get("HC_TERMINAL_ID")
-    )
+    self_id = ports.get_current_terminal_id()
     terminals = backend.list_task_terminals(args.task, include_finished=True)
     if args.role:
         terminals = [t for t in terminals if t.get("role") == args.role]

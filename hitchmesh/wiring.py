@@ -1,6 +1,6 @@
 """Composition root wiring outer HitchMesh implementations into `orchestrator/`.
 
-Keeps `hitchmesh/orchestrator/` 100% self-contained (zero external imports):
+Keeps `hitchmesh/orchestrator/` decoupled from terminal backends, session extractors, and optional modules:
   - `HerdrTerminalBackend`: adapts `hitchmesh.herdr` to `orchestrator.TerminalBackend`
   - `AdapterTranscriptProvider`: adapts `session` + `adapters` to `orchestrator.TranscriptProvider`
   - `ArchiveLifecycleHook`: lazy-loads optional `bundle` + `case_store` for lifecycle archiving
@@ -12,6 +12,7 @@ import contextlib
 import importlib
 import io
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -54,13 +55,7 @@ class HerdrTerminalBackend:
     def supports_env_injection(self) -> bool:
         return bool(herdr._hc_run_supports_env())
 
-    def _hc_run_supports_env(self) -> bool:
-        """Backward-compatible alias for supports_env_injection()."""
-        return self.supports_env_injection()
-
     def current_terminal_id(self) -> Optional[str]:
-        import os
-
         val = os.environ.get("HC_TERMINAL_ID")
         return val if val else None
 
@@ -241,7 +236,6 @@ def soft_register_task(
     repo_root: Optional[Path] = None,
     project: Optional[str] = None,
     scope: str = "project",
-    mode: str = "",
 ) -> None:
     """Best-effort register an active task in local case store registry."""
     if not is_archive_enabled():
@@ -262,8 +256,6 @@ def soft_register_task(
         argv.extend(["--repo-root", str(repo_root)])
     if project:
         argv.extend(["--project", project])
-    if mode:
-        argv.extend(["--mode", mode])
     rc, stdout, stderr = _call_in_process(case_store_mod.main, argv)
     if rc != 0:
         detail = stderr.strip() or stdout.strip() or f"exit code {rc}"

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -31,14 +30,7 @@ def cmd_init(args: argparse.Namespace) -> int:
         )
 
     run_dir.mkdir(parents=True, exist_ok=True)
-    detected_parent = None
-    if not args.parent:
-        backend = ports._TERMINAL_BACKEND
-        if backend is not None and hasattr(backend, "current_terminal_id"):
-            detected_parent = backend.current_terminal_id()
-        else:
-            detected_parent = os.environ.get("HC_TERMINAL_ID")
-    parent_id = args.parent or detected_parent or "<L0_TERMINAL_ID>"
+    parent_id = args.parent or ports.get_current_terminal_id() or "<L0_TERMINAL_ID>"
     goal = args.goal or "<填写冻结后的任务目标与完成标准>"
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     content = workspace.build_task_md(

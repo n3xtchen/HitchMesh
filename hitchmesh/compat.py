@@ -10,8 +10,16 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any, Mapping
+
+TASK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+
+
+def eprint(msg: str) -> None:
+    """Write a message to stderr."""
+    print(msg, file=sys.stderr)
 
 # ---------------------------------------------------------------------------
 # Terminal Labels

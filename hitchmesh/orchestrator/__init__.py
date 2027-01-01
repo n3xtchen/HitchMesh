@@ -1,7 +1,7 @@
-"""Self-contained zero-dependency orchestrator package for HitchMesh workflows.
+"""Orchestrator package for HitchMesh workflows (zero third-party dependencies).
 
-Layered architecture (strictly acyclic, zero imports outside stdlib + orchestrator):
-  - common.py:      Shared constants, config/path helpers, LauncherError, and atomic I/O
+Layered architecture (reuses shared `compat`/`config`/`paths`; decoupled from backends & optional modules):
+  - common.py:      Shared constants, config/path wrappers, LauncherError, and atomic I/O
   - ports.py:       Dependency-inversion Protocols (TerminalBackend, TranscriptProvider)
   - hooks.py:       LifecycleHook Protocol and non-blocking event dispatcher
   - workspace.py:   Task runtime dir resolution, meta.json, global index.json, scan_run_entries, task.md
@@ -69,6 +69,7 @@ from .parser import build_parser, main
 from .ports import (
     TerminalBackend,
     TranscriptProvider,
+    get_current_terminal_id,
     get_terminal_backend,
     get_transcript_provider,
     set_terminal_backend,
@@ -131,6 +132,7 @@ __all__ = [
     "TranscriptProvider",
     "set_terminal_backend",
     "get_terminal_backend",
+    "get_current_terminal_id",
     "set_transcript_provider",
     "get_transcript_provider",
     # Entrypoints

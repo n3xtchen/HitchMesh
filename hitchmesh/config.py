@@ -14,13 +14,18 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import sys
 from typing import Any
 
 from . import compat, paths
 
 SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
 SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
+DEFAULT_TEMPLATE_CANDIDATES: dict[str, tuple[str, ...]] = {
+    "review": ("reviewer", "review"),
+    "dev": ("dev", "implementer"),
+    "fix": ("fix", "implementer"),
+    "coord": ("coordinator", "coord"),
+}
 
 KNOWN_ORCHESTRATOR_KEYS = (
     "default_cli",
@@ -46,8 +51,7 @@ def default_case_store_config() -> dict[str, Any]:
     }
 
 
-def _eprint(msg: str) -> None:
-    print(msg, file=sys.stderr)
+_eprint = compat.eprint
 
 
 class ConfigError(Exception):

@@ -30,16 +30,24 @@ def _cp(stdout: str = "", stderr: str = "", returncode: int = 0) -> subprocess.C
     )
 
 
-def test_importing_orchestrator_is_completely_self_contained() -> None:
-    """Importing hitchmesh.orchestrator must load ZERO sibling hitchmesh.* modules."""
+def test_importing_orchestrator_avoids_optional_and_backend_modules() -> None:
+    """Importing hitchmesh.orchestrator must have zero third-party deps and avoid backend/optional modules."""
     probe = (
         "import json, sys\n"
+        "before = set(sys.modules)\n"
         "import hitchmesh.orchestrator\n"
-        "external = sorted(\n"
+        "added = set(sys.modules) - before\n"
+        "external_hm = sorted(\n"
         "    m for m in sys.modules\n"
         "    if m.startswith('hitchmesh.') and not m.startswith('hitchmesh.orchestrator')\n"
         ")\n"
-        "print(json.dumps(external))\n"
+        "third_party = sorted(\n"
+        "    m for m in added\n"
+        "    if m != 'hitchmesh'\n"
+        "    and not m.startswith('hitchmesh.')\n"
+        "    and m.split('.', 1)[0] not in sys.stdlib_module_names\n"
+        ")\n"
+        "print(json.dumps({'external_hm': external_hm, 'third_party': third_party}))\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", probe],
@@ -47,7 +55,45 @@ def test_importing_orchestrator_is_completely_self_contained() -> None:
         text=True,
         check=True,
     )
-    assert json.loads(proc.stdout) == []
+    result = json.loads(proc.stdout)
+    allowed_core = {"hitchmesh.compat", "hitchmesh.config", "hitchmesh.paths"}
+    forbidden_optional = {
+        "hitchmesh.herdr",
+        "hitchmesh.session",
+        "hitchmesh.bundle",
+        "hitchmesh.case_store",
+        "hitchmesh.adapters",
+        "hitchmesh.wiring",
+    }
+    loaded_external = set(result["external_hm"])
+    assert loaded_external <= allowed_core
+    assert loaded_external.isdisjoint(forbidden_optional)
+    assert result["third_party"] == []
+
+
+def test_get_current_terminal_id_and_config_error_translation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify ports.get_current_terminal_id() fallback and ConfigError -> LauncherError translation."""
+    prev_backend = orchestrator.get_terminal_backend() if orchestrator.ports._TERMINAL_BACKEND else None
+    try:
+        orchestrator.set_terminal_backend(None)
+        monkeypatch.setenv("HC_TERMINAL_ID", "env-t1")
+        assert orchestrator.get_current_terminal_id() == "env-t1"
+
+        class CustomBackend:
+            def current_terminal_id(self) -> str:
+                return "backend-t2"
+
+        orchestrator.set_terminal_backend(CustomBackend())
+        assert orchestrator.get_current_terminal_id() == "backend-t2"
+    finally:
+        orchestrator.set_terminal_backend(prev_backend)
+
+    with pytest.raises(orchestrator.LauncherError) as exc_info:
+        orchestrator.load_config(str(tmp_path / "does-not-exist.json"))
+    assert exc_info.value.exit_code == 2
 
 
 def test_orchestrator_requires_configured_backend_and_accepts_custom_backend(

@@ -11,15 +11,15 @@ related:
   - docs/architecture.md
 ---
 
-本决策承接 [ADR-0001](0001-repo-layout.md) 预留的后续演进，将原单文件 `hitchmesh/orchestrator.py` 拆分为零外部依赖的分层包 `hitchmesh/orchestrator/`，通过端口协议（`ports.py` / `hooks.py`）与组合根 `hitchmesh/wiring.py` 实现依赖倒置，并同步收口 `features` 功能开关、可选模块降级、`orchestrator/` 兼容边界、并发文件锁与安全删除守卫。
+本决策承接 [ADR-0001](0001-repo-layout.md) 预留的后续演进，将原单文件 `hitchmesh/orchestrator.py` 拆分为零第三方依赖的分层包 `hitchmesh/orchestrator/`，在复用同包基础模块（`compat`/`config`/`paths`）保持单一真源的前提下，通过端口协议（`ports.py` / `hooks.py`）与组合根 `hitchmesh/wiring.py` 实现外部实现与可选模块的依赖倒置，并同步收口 `features` 功能开关、可选模块降级、并发文件锁与安全删除守卫。
 
 | 决策项 | 结论 |
 | --- | --- |
-| 编排核心边界 | `hitchmesh/orchestrator/` 严格零外部导入（仅依赖标准库与包内模块），由 `tests/test_optional_deps.py` 强制守护 |
+| 编排核心边界 | `hitchmesh/orchestrator/` 保持运行时零第三方依赖；允许复用同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`（消除双份真相），但严禁直接导入 `herdr`/`session`/`bundle`/`case_store`/`adapters`/`wiring` 等外部实现或可选模块，由 `tests/test_optional_deps.py` 强制守护 |
 | 依赖倒置端口 | 通过 `TerminalBackend`、`TranscriptProvider`（`ports.py`）与 `LifecycleHook`（`hooks.py`）解耦外部能力 |
 | 组合根装配 | 新增 `hitchmesh/wiring.py`，在 `hitchmesh/cli.py` 启动时调用 `configure_default_orchestrator()` 注入默认实现 |
 | 功能开关与降级 | `config.json` 新增顶层 `features` 节（`archive` 默认关闭 opt-in，`transcript_extract` 默认开启）；可选模块缺失时告警并降级 |
-| 兼容边界收口 | `orchestrator/` 仅消费规范新契约（`hm.*` 标签经 `herdr.py` 仍兼容 `hc.*`）；旧 `.hc-runs/`、`HC_SUBAGENT_*`、旧索引与旧分片配置回退保留在外围模块 |
+| 兼容边界收口 | 通过复用 `compat.py` / `config.py` / `paths.py` 保持全仓单一真源（统一环境变量、标签、路径与配置读兼容窗口），写入侧始终输出规范新契约（`hm.*` / `.hm-runs/`） |
 | 并发与删除安全 | `meta.json`/`index.json` 读写加 `fcntl.flock` 排他锁并原子写入；删除前强制 `assert_safe_rmtree_target` 校验 `.git` 与受管标记 |
 
 ## 1. 背景与痛点
@@ -36,16 +36,16 @@ related:
 | 方案 | 形态 | 优点 | 缺点 | 结论 |
 | --- | --- | --- | --- | --- |
 | A | 仅按子命令拆分 `orchestrator/`，保留对同级 `hitchmesh.*` 的直接导入 | 拆分工作量较小 | 依赖方向仍然僵硬；无法独立隔离测试编排核心；可选模块与旧兼容逻辑继续渗透进核心 | 不采纳 |
-| B | `orchestrator/` 零外部依赖分层 + `ports.py`/`hooks.py` 端口协议 + `wiring.py` 组合根注入 | 依赖方向单向清晰，可替换终端后端与提取器，可选模块天然可裁剪与降级，单测可独立注入替身 | 需要引入组合根装配与 `features` 开关，并在 `__init__.py` 保留过渡期符号重导出 | **采纳** |
+| B | `orchestrator/` 零第三方依赖分层（复用同包 `compat`/`config`/`paths` 单一真源）+ `ports.py`/`hooks.py` 端口协议 + `wiring.py` 组合根注入 | 依赖方向单向清晰，可替换终端后端与提取器，可选模块天然可裁剪与降级，避免配置与兼容逻辑双份真相 | 需要引入组合根装配与 `features` 开关，并在 `__init__.py` 保留过渡期符号重导出 | **采纳** |
 
 ## 3. 核心架构决策
 
 ### 3.1 `hitchmesh/orchestrator/` 分层结构
 
-将编排核心拆分为严格无环、零外部导入的包结构（仅允许导入 Python 标准库与 `hitchmesh.orchestrator.*`）：
+将编排核心拆分为无环分层包结构：运行时零第三方依赖，允许复用同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`，但严禁直接导入终端后端、会话提取或归档等外部/可选模块：
 
-- `common.py`：常量、契约名、XDG/路径辅助、`features` 判定、`LauncherError` 与 `_atomic_write_text` 原子写入。
-- `ports.py`：`TerminalBackend` 与 `TranscriptProvider` 协议定义及全局注入注册表。
+- `common.py`：复用 `compat`/`config`/`paths` 的常量与配置加载（将 `ConfigError` 统一映射为 `LauncherError`），并提供编排专用正则、`LauncherError` 与 `_atomic_write_text` 原子写入。
+- `ports.py`：`TerminalBackend` 与 `TranscriptProvider` 协议定义、全局注入注册表及 `get_current_terminal_id()` 统一查询入口。
 - `hooks.py`：`LifecycleHook` 协议（`on_task_init`、`on_worker_spawn`、`on_task_cleanup`）与非阻断事件分发器（单钩子异常仅输出 stderr warning）。
 - `workspace.py`：运行目录解析、`assert_safe_rmtree_target`、`meta.json`、`index.json`、`.review-target.<safe_tid>` 指针与 `scan_run_entries`。
 - `cli_builder.py`：编排配置加载、调用方 CLI/模型推断与多 CLI（`agy`/`pi`/`claude`/`codex`）命令参数组装。
@@ -73,12 +73,12 @@ related:
 
 同时，`hitchmesh/adapters/__init__.py` 采用容错懒加载：内置 Adapter 模块缺失时自动跳过，并支持通过逗号分隔的 `HM_DISABLED_ADAPTERS`（如 `HM_DISABLED_ADAPTERS=agy,pi`）按需禁用特定 Adapter。
 
-### 3.4 兼容边界收口
+### 3.4 兼容边界与单一真源
 
-为保持 `orchestrator/` 零外部依赖且不反向导入 `compat.py`，兼容窗口职责明确分层：
+经奥卡姆评审收敛，原初版本在 `orchestrator/common.py` 与 `workspace.py` 中复制了 `compat.py`、`config.py` 与 `paths.py` 的环境变量/配置/临时目录枚举逻辑，造成双份真相。现行架构统一由 `compat.py` / `config.py` / `paths.py` 作为全仓单一真源：
 
-- **`orchestrator/` 核心**：仅消费规范新契约——目录扫描仅限 `.hm-runs/` 与 `hm-runs/`；环境变量仅读 `HM_*`（不再回退 `HC_SUBAGENT_*` / `HC_CALLER_CLI` / `HC_DEFAULT_CLI`）；全局索引仅读 `HM_INDEX_PATH` 或 `~/.local/state/hitchmesh/index.json`；配置加载不再自动回退 `~/.config/hc-subagent/config.json`（显式 `--config`/`HM_CONFIG` 指向单节旧配置时仍自动包裹）。
-- **外围模块**：`herdr.py`（活终端 `hc.*` 标签读兼容）、`bundle.py`、`case_store.py`、`config.py`、`paths.py`、`ops/migrate.py`、`ops/doctor.py` 与 `mods/hitchmesh-handoff/parser.js` 继续维持 [ADR-0002](0002-naming-and-contracts.md) 定义的旧契约读兼容窗口。
+- **`orchestrator/` 核心**：直接复用 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths` 处理环境变量、统一配置加载、功能开关与临时运行目录枚举，写入侧始终输出规范新契约（`hm.*` / `.hm-runs/` / `~/.local/state/hitchmesh/index.json`）。
+- **外部实现与可选模块**：`herdr.py`、`session.py`、`adapters/`、`bundle.py`、`case_store.py` 仍严格通过 `ports.py` / `hooks.py` 与 `wiring.py` 注入，不向 `orchestrator/` 反向渗透。
 
 ### 3.5 并发文件锁与安全删除守卫
 
@@ -90,6 +90,6 @@ related:
 
 ## 4. 影响与约束
 
-- **隔离红线**：`hitchmesh/orchestrator/` 内禁止新增任何 `from hitchmesh import ...` 或 `from .. import ...` 同级导入，`tests/test_optional_deps.py` 在隔离环境下持续校验该约束。
+- **隔离红线**：`hitchmesh/orchestrator/` 仅允许依赖 Python 标准库与同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`，禁止直接导入 `herdr`/`session`/`bundle`/`case_store`/`adapters`/`wiring` 等外部实现或可选模块，`tests/test_optional_deps.py` 在隔离环境下持续校验该约束。
 - **端口演进**：后续接入新终端后端（如 Rex）或新观测钩子，仅需实现 `TerminalBackend` / `LifecycleHook` 并在组合根装配，无需侵入编排核心。
 - **历史文档同步**：`README.md`、`AGENTS.md`、`docs/architecture.md`、[ADR-0001](0001-repo-layout.md)~[ADR-0005](0005-review-hook-auto-dump.md)、`docs/migration-from-hc.md` 与 `skills/hitchmesh/` 同步更新至新分层与契约。

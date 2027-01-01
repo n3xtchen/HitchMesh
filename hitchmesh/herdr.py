@@ -11,7 +11,7 @@ import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from . import compat
+from . import compat, config
 
 TERM_SUBCOMMANDS = (
     "send",
@@ -50,14 +50,7 @@ _VALUE_FLAGS = frozenset(
 )
 
 
-DEFAULT_TEMPLATE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
-    "review": ("reviewer", "review"),
-    "dev": ("dev", "implementer"),
-    "fix": ("fix", "implementer"),
-    "coord": ("coordinator", "coord"),
-}
-
-_TASK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
+DEFAULT_TEMPLATE_CANDIDATES = config.DEFAULT_TEMPLATE_CANDIDATES
 
 
 class HerdrError(Exception):
@@ -265,9 +258,9 @@ def match_template(
 
 def list_task_terminals(task_id: str, include_finished: bool) -> List[Dict[str, Any]]:
     """Query `hc ls --json` and return enriched terminal records for *task_id*."""
-    if not _TASK_ID_RE.match(task_id):
+    if not compat.TASK_ID_RE.match(task_id):
         raise HerdrError(
-            f"Invalid --task '{task_id}': must match {_TASK_ID_RE.pattern}",
+            f"Invalid --task '{task_id}': must match {compat.TASK_ID_RE.pattern}",
             exit_code=2,
         )
     cmd = ["hc", "ls", "--json"]

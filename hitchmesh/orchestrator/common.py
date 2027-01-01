@@ -1,28 +1,56 @@
-"""Self-contained constants, config/path helpers, exceptions, and low-level utilities.
+"""Shared constants, config/path wrappers, exceptions, and low-level utilities.
 
-Zero external dependencies: relies solely on the Python standard library.
+Zero third-party dependencies: reuses shared core modules (`compat`, `config`,
+`paths`) from the `hitchmesh` package without importing external backends or
+optional modules.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import re
-import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-SUPPORTED_CLIS = ("agy", "pi", "claude", "codex")
-SUPPORTED_ROLES = ("coord", "dev", "review", "fix")
+from .. import config
+from ..compat import (
+    CASE_VERSION_KEY,
+    LABEL_PARENT,
+    LABEL_ROLE,
+    LABEL_ROUND,
+    LABEL_TASK,
+    LABEL_WORKER,
+    PROJECT_RUNS_DIRNAME,
+    TASK_ID_RE,
+    TMP_RUNS_DIRNAME,
+    UNIFIED_CONFIG_SECTIONS,
+    eprint,
+    get_env,
+    get_label_str,
+    parse_env_bool,
+)
+from ..config import (
+    DEFAULT_TEMPLATE_CANDIDATES as TEMPLATE_CANDIDATES,
+    KNOWN_CLI_OVERRIDE_KEYS,
+    KNOWN_FEATURE_KEYS,
+    KNOWN_ORCHESTRATOR_KEYS as KNOWN_CONFIG_KEYS,
+    SUPPORTED_CLIS,
+    SUPPORTED_ROLES,
+    is_feature_enabled,
+)
+from ..paths import (
+    REPO_ROOT as SKILL_REPO_ROOT,
+    default_config_path,
+    default_index_path,
+    get_tmp_runs_root,
+    system_tmp_dir,
+    xdg_config_home,
+    xdg_state_home,
+)
+
 READ_ONLY_ROLES = ("review",)
-TEMPLATE_CANDIDATES: Dict[str, Tuple[str, ...]] = {
-    "review": ("reviewer", "review"),
-    "dev": ("dev", "implementer"),
-    "fix": ("fix", "implementer"),
-    "coord": ("coordinator", "coord"),
-}
 
 ROLE_CLEANUP_ORDER: Dict[str, int] = {
     "review": 0,
@@ -31,29 +59,7 @@ ROLE_CLEANUP_ORDER: Dict[str, int] = {
     "coord": 100,
 }
 
-# Canonical HitchMesh contract names
-LABEL_TASK = "hm.task"
-LABEL_ROLE = "hm.role"
-LABEL_PARENT = "hm.parent"
-LABEL_WORKER = "hm.worker"
-LABEL_ROUND = "hm.round"
-
-PROJECT_RUNS_DIRNAME = ".hm-runs"
-TMP_RUNS_DIRNAME = "hm-runs"
 META_FILENAME = "meta.json"
-CASE_VERSION_KEY = "hitchmesh"
-
-KNOWN_CONFIG_KEYS = (
-    "default_cli",
-    "template_candidates",
-    "cli_overrides",
-    "no_space",
-)
-KNOWN_CLI_OVERRIDE_KEYS = ("base_args", "readonly_args")
-KNOWN_FEATURE_KEYS = ("archive", "transcript_extract")
-UNIFIED_CONFIG_SECTIONS = ("orchestrator", "case_store", "features")
-
-TASK_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$")
 TERMINAL_NAME_RE = re.compile(r"^[a-z0-9_-]{1,32}$")
 
 KNOWN_AGY_EFFORTS = ("none", "low", "medium", "high", "xhigh", "max")
@@ -102,7 +108,8 @@ TUI_CHROME_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
-SKILL_REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+DEFAULT_CONFIG_PATH = default_config_path()
+DEFAULT_INDEX_PATH = default_index_path()
 
 
 class LauncherError(Exception):
@@ -114,292 +121,41 @@ class LauncherError(Exception):
         self.exit_code = exit_code
 
 
-def eprint(msg: str) -> None:
-    print(msg, file=sys.stderr)
-
-
-def get_env(name: str, default: Optional[str] = None) -> Optional[str]:
-    """Read a non-empty environment variable."""
-    val = os.environ.get(name)
-    if val is not None and val.strip() != "":
-        return val
-    return default
-
-
-def parse_env_bool(var_name: str) -> Optional[bool]:
-    """Parse a boolean environment variable (1/0/true/false/yes/no/on/off)."""
-    raw = get_env(var_name)
-    if raw is None or not raw.strip():
-        return None
-    lowered = raw.strip().lower()
-    if lowered in ("1", "true", "yes", "on"):
-        return True
-    if lowered in ("0", "false", "no", "off"):
-        return False
-    eprint(
-        f"warning: invalid boolean {var_name}='{raw}' "
-        "(expected 1/0/true/false/yes/no/on/off); ignoring"
-    )
-    return None
-
-
-def get_label_str(
-    labels: Optional[Mapping[str, Any]], key: str, default: str = ""
-) -> str:
-    """Read a canonical terminal label value as string."""
-    if not isinstance(labels, Mapping):
-        return default
-    val = labels.get(key)
-    return str(val) if val not in (None, "") else default
-
-
 # ---------------------------------------------------------------------------
-# Self-contained XDG & path helpers
+# Config wrappers (translate ConfigError -> LauncherError)
 # ---------------------------------------------------------------------------
 
 
-def xdg_config_home() -> Path:
-    raw = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    return Path(raw).expanduser() if raw else (Path.home() / ".config")
-
-
-def xdg_state_home() -> Path:
-    raw = os.environ.get("XDG_STATE_HOME", "").strip()
-    return Path(raw).expanduser() if raw else (Path.home() / ".local" / "state")
-
-
-def default_config_path() -> Path:
-    return xdg_config_home() / "hitchmesh" / "config.json"
-
-
-def default_index_path() -> Path:
-    return xdg_state_home() / "hitchmesh" / "index.json"
-
-
-def system_tmp_dir() -> Path:
-    return Path(tempfile.gettempdir())
-
-
-def get_tmp_runs_root() -> Path:
-    """Resolve non-Git temp runs dir: HM_TMP_ROOT > ${XDG_RUNTIME_DIR}/hm-runs > /tmp/hm-runs."""
-    explicit = get_env("HM_TMP_ROOT")
-    if explicit:
-        return Path(explicit).expanduser()
-    runtime = os.environ.get("XDG_RUNTIME_DIR", "").strip()
-    if runtime:
-        return Path(runtime).expanduser() / TMP_RUNS_DIRNAME
-    return Path("/tmp") / TMP_RUNS_DIRNAME
-
-
-DEFAULT_CONFIG_PATH = default_config_path()
-DEFAULT_INDEX_PATH = default_index_path()
-
-
-# ---------------------------------------------------------------------------
-# Self-contained JSON config & feature flag helpers
-# ---------------------------------------------------------------------------
+def _wrap_config_error(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    try:
+        return fn(*args, **kwargs)
+    except config.ConfigError as exc:
+        raise LauncherError(exc.message, exit_code=exc.exit_code) from exc
 
 
 def _load_json_dict_strict(path: Path) -> Dict[str, Any]:
-    try:
-        raw_text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise LauncherError(
-            f"Failed to read config file {path}: {exc}", exit_code=2
-        ) from exc
-    try:
-        data = json.loads(raw_text)
-    except json.JSONDecodeError as exc:
-        raise LauncherError(
-            f"Invalid JSON in config file {path}: {exc}", exit_code=2
-        ) from exc
-    if not isinstance(data, dict):
-        raise LauncherError(
-            f"Invalid config file {path}: top-level value must be a JSON object",
-            exit_code=2,
-        )
-    return data
+    return _wrap_config_error(config._load_json_dict_strict, path)
+
+
+def _validate_str_list(value: Any, field_name: str) -> List[str]:
+    return _wrap_config_error(config._validate_str_list, value, field_name)
+
+
+def validate_orchestrator_section(
+    data: Dict[str, Any], source_path: Path
+) -> Dict[str, Any]:
+    return _wrap_config_error(config.validate_orchestrator_section, data, source_path)
 
 
 def load_unified_config(
     explicit_path: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Optional[Path]]:
     """Load unified `~/.config/hitchmesh/config.json` (or explicit / HM_CONFIG path)."""
-    cfg_path: Optional[Path] = None
-    if explicit_path is not None:
-        if not explicit_path.strip():
-            raise LauncherError("Invalid --config: path must not be empty", exit_code=2)
-        cfg_path = Path(explicit_path.strip()).expanduser()
-        if not cfg_path.exists():
-            raise LauncherError(f"Config file not found: {cfg_path}", exit_code=2)
-    else:
-        env_cfg = get_env("HM_CONFIG")
-        if env_cfg is not None:
-            cfg_path = Path(env_cfg.strip()).expanduser()
-            if not cfg_path.exists():
-                raise LauncherError(f"Config file not found: {cfg_path}", exit_code=2)
-        else:
-            cand = default_config_path()
-            if cand.exists():
-                cfg_path = cand
-
-    if cfg_path is None:
-        return {}, None
-
-    raw = _load_json_dict_strict(cfg_path)
-    if (
-        raw
-        and not any(section in raw for section in UNIFIED_CONFIG_SECTIONS)
-        and any(key in KNOWN_CONFIG_KEYS for key in raw)
-    ):
-        return {"orchestrator": raw}, cfg_path
-
-    result: Dict[str, Any] = {}
-    for key, val in raw.items():
-        if key not in UNIFIED_CONFIG_SECTIONS:
-            eprint(f"warning: unknown top-level config key '{key}' in {cfg_path}; ignoring")
-            continue
-        if not isinstance(val, dict):
-            raise LauncherError(
-                f"Invalid config section '{key}' in {cfg_path}: expected object",
-                exit_code=2,
-            )
-        result[key] = val
-    return result, cfg_path
-
-
-def _validate_str_list(value: Any, field_name: str) -> List[str]:
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise LauncherError(
-            f"Invalid config field '{field_name}': expected list of strings",
-            exit_code=2,
-        )
-    return list(value)
-
-
-def validate_orchestrator_section(
-    data: Dict[str, Any], source_path: Path
-) -> Dict[str, Any]:
-    for key in data:
-        if key not in KNOWN_CONFIG_KEYS:
-            eprint(f"warning: unknown config key '{key}' in {source_path}; ignoring")
-
-    validated: Dict[str, Any] = {}
-    if "default_cli" in data:
-        if not isinstance(data["default_cli"], str):
-            raise LauncherError(
-                "Invalid config field 'default_cli': expected string", exit_code=2
-            )
-        validated["default_cli"] = data["default_cli"]
-
-    if "no_space" in data:
-        if not isinstance(data["no_space"], bool):
-            raise LauncherError(
-                "Invalid config field 'no_space': expected boolean", exit_code=2
-            )
-        validated["no_space"] = data["no_space"]
-
-    if "template_candidates" in data:
-        raw_tc = data["template_candidates"]
-        if not isinstance(raw_tc, dict):
-            raise LauncherError(
-                "Invalid config field 'template_candidates': expected object mapping role to list of strings",
-                exit_code=2,
-            )
-        tc: Dict[str, List[str]] = {}
-        for role_key, cand_list in raw_tc.items():
-            if role_key not in SUPPORTED_ROLES:
-                eprint(
-                    f"warning: unknown role '{role_key}' in config template_candidates "
-                    f"(supported: {', '.join(SUPPORTED_ROLES)})"
-                )
-            tc[str(role_key)] = _validate_str_list(
-                cand_list, f"template_candidates.{role_key}"
-            )
-        validated["template_candidates"] = tc
-
-    if "cli_overrides" in data:
-        raw_co = data["cli_overrides"]
-        if not isinstance(raw_co, dict):
-            raise LauncherError(
-                "Invalid config field 'cli_overrides': expected object mapping CLI name to override object",
-                exit_code=2,
-            )
-        co: Dict[str, Dict[str, List[str]]] = {}
-        for cli_key, override_obj in raw_co.items():
-            if not isinstance(override_obj, dict):
-                raise LauncherError(
-                    f"Invalid config field 'cli_overrides.{cli_key}': expected object",
-                    exit_code=2,
-                )
-            if cli_key not in SUPPORTED_CLIS:
-                eprint(
-                    f"warning: unknown CLI '{cli_key}' in config cli_overrides "
-                    f"(supported: {', '.join(SUPPORTED_CLIS)})"
-                )
-            entry: Dict[str, List[str]] = {}
-            for sub_key, sub_val in override_obj.items():
-                if sub_key not in KNOWN_CLI_OVERRIDE_KEYS:
-                    eprint(
-                        f"warning: unknown key 'cli_overrides.{cli_key}.{sub_key}' in config; ignoring"
-                    )
-                    continue
-                entry[sub_key] = _validate_str_list(
-                    sub_val, f"cli_overrides.{cli_key}.{sub_key}"
-                )
-            co[str(cli_key)] = entry
-        validated["cli_overrides"] = co
-
-    return validated
+    return _wrap_config_error(config.load_unified_config, explicit_path)
 
 
 def load_orchestrator_config(explicit_path: Optional[str] = None) -> Dict[str, Any]:
-    sections, src_path = load_unified_config(explicit_path)
-    orch_raw = sections.get("orchestrator")
-    if not isinstance(orch_raw, dict):
-        return {}
-    return validate_orchestrator_section(orch_raw, src_path or default_config_path())
-
-
-def is_feature_enabled(
-    feature_name: str,
-    *,
-    env_var: str,
-    disable_env_var: Optional[str] = None,
-    default: bool = False,
-    fallback_if_section_present: Optional[str] = None,
-    explicit_path: Optional[str] = None,
-) -> bool:
-    """Resolve an optional feature flag from env vars and unified config.json."""
-    if disable_env_var and parse_env_bool(disable_env_var):
-        return False
-
-    env_override = parse_env_bool(env_var)
-    if env_override is not None:
-        return env_override
-
-    try:
-        sections, src_path = load_unified_config(explicit_path)
-    except LauncherError as exc:
-        eprint(f"warning: failed to load feature flag '{feature_name}': {exc.message}")
-        return default
-
-    feat_raw = sections.get("features")
-    if isinstance(feat_raw, dict) and feature_name in feat_raw:
-        val = feat_raw[feature_name]
-        if isinstance(val, bool):
-            return val
-        eprint(
-            f"warning: invalid config field 'features.{feature_name}' in {src_path or default_config_path()}: "
-            "expected boolean; using default"
-        )
-
-    if fallback_if_section_present and isinstance(
-        sections.get(fallback_if_section_present), dict
-    ):
-        return True
-
-    return default
+    return _wrap_config_error(config.load_orchestrator_config, explicit_path)
 
 
 # ---------------------------------------------------------------------------

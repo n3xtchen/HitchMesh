@@ -16,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
+from .. import compat
 from . import common, ports
 
 LauncherError = common.LauncherError
@@ -46,19 +47,10 @@ TMP_RUNS_ROOT = get_tmp_runs_root()
 
 def _iter_tmp_runs_roots() -> List[Path]:
     """Return deduplicated candidate temp runs roots for lookup and protection."""
-    candidates = [
+    return compat.iter_tmp_runs_roots(
         get_tmp_runs_root(),
-        Path("/tmp") / common.TMP_RUNS_DIRNAME,
-        common.system_tmp_dir() / common.TMP_RUNS_DIRNAME,
-    ]
-    roots: List[Path] = []
-    seen: set[str] = set()
-    for cand in candidates:
-        key = str(cand.resolve())
-        if key not in seen:
-            seen.add(key)
-            roots.append(cand)
-    return roots
+        system_tmp=common.system_tmp_dir(),
+    )
 
 
 def detect_git_main_root(workdir: Path) -> Optional[Path]:
@@ -165,9 +157,9 @@ def resolve_existing_task_dir(
 
 
 def _is_under_managed_runs_container(resolved: Path) -> bool:
-    """Return True if resolved is a direct child of a canonical `.hm-runs/` or `hm-runs/` container."""
+    """Return True if resolved is a direct child of a managed `.hm-runs/` or `hm-runs/` container."""
     parent = resolved.parent
-    if parent.name in (common.PROJECT_RUNS_DIRNAME, common.TMP_RUNS_DIRNAME):
+    if compat.is_protected_runs_dirname(parent.name) or parent.name in compat.TMP_RUNS_DIRNAMES:
         return True
     for root in _iter_tmp_runs_roots():
         if parent == root.resolve():
@@ -186,7 +178,7 @@ def assert_safe_rmtree_target(target: Path) -> None:
     }
     for root in _iter_tmp_runs_roots():
         forbidden.add(root.resolve())
-    protected_names = {common.PROJECT_RUNS_DIRNAME, common.TMP_RUNS_DIRNAME}
+    protected_names = {*compat.PROJECT_RUNS_DIRNAMES, *compat.TMP_RUNS_DIRNAMES}
     if resolved in forbidden or resolved.name in protected_names:
         raise LauncherError(
             f"Refusing to remove protected directory: {resolved}", exit_code=2

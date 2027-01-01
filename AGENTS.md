@@ -17,7 +17,7 @@
 
 ## 架构与模块边界约束
 
-- **编排核心零外部依赖**：`hitchmesh/orchestrator/` 严禁导入任何同级 `hitchmesh.*` 模块（仅允许 Python 标准库与 `hitchmesh.orchestrator.*`），由 `tests/test_optional_deps.py` 的子进程隔离测试强制校验。
+- **编排核心模块边界与零第三方依赖**：`hitchmesh/orchestrator/` 运行时保持零第三方依赖（`dependencies = []`），允许复用同包基础模块 `hitchmesh.compat`、`hitchmesh.config`、`hitchmesh.paths`（单一真源，避免重复实现配置/环境变量/路径兼容逻辑），但严禁直接导入终端后端、会话提取或归档等外部/可选模块（`herdr`、`session`、`bundle`、`case_store`、`adapters`、`wiring`），由 `tests/test_optional_deps.py` 的子进程隔离测试强制校验。
 - **依赖倒置与组合根注入**：编排核心对终端控制面、Session Transcript 提取与归档生命周期的外部依赖，统一通过 `orchestrator/ports.py`（`TerminalBackend`、`TranscriptProvider`）与 `orchestrator/hooks.py`（`LifecycleHook`）声明端口，并在组合根 `hitchmesh/wiring.py` 中装配（`configure_default_orchestrator()`）；可选模块（`bundle`、`case_store`、各 Adapter）按需懒加载并在缺失时告警降级，不得阻塞核心编排。
 - **状态并发锁与安全删除守卫**：修改 `meta.json` 或全局 `index.json` 必须经 `hitchmesh/orchestrator/workspace.py` 的 `_file_lock`（`fcntl.flock` 排他锁）与 `common._atomic_write_text` 原子写入；删除任何运行目录前必须经过 `assert_safe_rmtree_target` 守卫（禁止删除系统/容器目录、含 `.git` 目录以及缺少 `meta.json`/`task.md` 标记的非受管自定义目录）。
 

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shlex
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -166,12 +165,7 @@ def _apply_review_env_injection(
         "HM_RUN_DIR": str(review_run_dir),
     }
     backend = ports.get_terminal_backend()
-    supports_env = (
-        backend.supports_env_injection()
-        if hasattr(backend, "supports_env_injection")
-        else backend._hc_run_supports_env()
-    )
-    if supports_env:
+    if backend.supports_env_injection():
         hc_env_args = [
             "--env",
             f"HM_ROLE={review_env['HM_ROLE']}",
@@ -332,11 +326,7 @@ def cmd_spawn(args: argparse.Namespace) -> int:
     cfg = cli_builder.load_config(args.config)
     extra_args = list(args.extra_arg or [])
     backend = ports.get_terminal_backend()
-    caller_env_id = (
-        backend.current_terminal_id()
-        if hasattr(backend, "current_terminal_id")
-        else os.environ.get("HC_TERMINAL_ID")
-    )
+    caller_env_id = ports.get_current_terminal_id()
     parent_id = args.parent or caller_env_id
     caller_info = backend.get_caller_info(caller_env_id)
 
