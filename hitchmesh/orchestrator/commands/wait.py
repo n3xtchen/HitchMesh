@@ -363,10 +363,8 @@ def _wait_until_settled(
 
 def _capture_review(
     addr: str,
-    canonical_tid: str,
     expected_round: Optional[int],
     profile: str,
-    since_ts: float,
     min_bytes: int,
     read_lines: int,
     result: Dict[str, Any],
@@ -374,49 +372,18 @@ def _capture_review(
     artifact_path: Optional[Path] = None,
     disk_checks: Optional[Dict[str, Any]] = None,
 ) -> None:
-    """Capture read-only review output via Tier-2 (Session Transcript) -> Tier-3 (terminal read).
+    """Capture read-only review output via terminal read fallback.
 
     When `artifact_path` is provided, atomically writes the validated output to disk.
     """
     base_checks = dict(disk_checks) if disk_checks is not None else {}
 
-    # Priority 2: structured Session Transcript extraction (agy/pi)
-    st_text, st_meta = artifacts._capture_review_from_session_transcript(
-        addr=canonical_tid,
-        expected_round=expected_round,
-        min_bytes=min_bytes,
-        profile=profile,
-        since_ts=since_ts,
-    )
-    if st_text is not None:
-        checks: Dict[str, Any] = {
-            **base_checks,
-            **st_meta,
-            "capture_attempted": True,
-            "capture_source": "session_transcript",
-            "min_bytes": min_bytes,
-            "profile": profile,
-        }
-        if artifact_path is not None:
-            common._atomic_write_text(artifact_path, st_text)
-            st = artifact_path.stat()
-            checks["exists"] = True
-            checks["mtime"] = st.st_mtime
-            checks["fresh_ok"] = True
-        result["checks"] = checks
-        result["ok"] = True
-        result["captured"] = True
-        result["reason"] = "ok_captured"
-        return
-
-    # Priority 3: terminal screen capture fallback via terminal read
     read_proc = ports.get_terminal_backend().read_terminal(addr, read_lines)
     if read_proc.returncode != 0:
         detail = read_proc.stderr.strip() or read_proc.stdout.strip()
         result["reason"] = "capture_read_failed"
         result["checks"] = {
             **base_checks,
-            **st_meta,
             "capture_attempted": True,
             "capture_source": "terminal_read",
             "read_lines": read_lines,
@@ -436,7 +403,6 @@ def _capture_review(
     )
     capture_checks: Dict[str, Any] = {
         **base_checks,
-        **st_meta,
         "capture_attempted": True,
         "capture_source": "terminal_read",
         "read_lines": read_lines,
@@ -558,10 +524,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
             if args.capture_review:
                 _capture_review(
                     addr=addr,
-                    canonical_tid=canonical_tid,
                     expected_round=expected_round,
                     profile=profile,
-                    since_ts=since_ts,
                     min_bytes=args.min_bytes,
                     read_lines=args.read_lines,
                     result=result,
@@ -604,10 +568,8 @@ def cmd_wait(args: argparse.Namespace) -> int:
         if should_capture:
             _capture_review(
                 addr=addr,
-                canonical_tid=canonical_tid,
                 expected_round=expected_round,
                 profile=profile,
-                since_ts=since_ts,
                 min_bytes=args.min_bytes,
                 read_lines=args.read_lines,
                 result=result,

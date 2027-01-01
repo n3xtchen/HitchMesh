@@ -1,4 +1,4 @@
-"""Artifact freshness/profile validation and 3-tier review output extraction."""
+"""Artifact freshness/profile validation and review output extraction."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from . import common, ports
+from . import common
 
 LauncherError = common.LauncherError
 
@@ -267,82 +267,6 @@ def _extract_review_report(
     if round_err:
         return "", round_err
     return extracted, None
-
-
-def is_transcript_extract_enabled() -> bool:
-    """Return True when Priority-2 transcript extraction is enabled."""
-    return common.is_feature_enabled(
-        "transcript_extract",
-        env_var="HM_TRANSCRIPT_EXTRACT",
-        default=True,
-    )
-
-
-def _capture_review_from_session_transcript(
-    addr: str,
-    expected_round: Optional[int],
-    min_bytes: int,
-    profile: str,
-    since_ts: float = 0.0,
-) -> Tuple[Optional[str], Dict[str, Any]]:
-    """Priority-2 fallback: extract last assistant Markdown reply via injected TranscriptProvider."""
-    meta: Dict[str, Any] = {
-        "session_transcript_attempted": True,
-        "session_transcript_ok": False,
-    }
-    if not is_transcript_extract_enabled():
-        meta["session_transcript_attempted"] = False
-        meta["session_transcript_error"] = "session transcript extraction disabled"
-        return None, meta
-
-    provider = ports.get_transcript_provider()
-    if provider is None:
-        meta["session_transcript_attempted"] = False
-        meta["session_transcript_error"] = "no transcript provider configured"
-        return None, meta
-
-    min_mtime = since_ts if since_ts > 0.0 else None
-    try:
-        text, provider_meta = provider.extract(addr, min_mtime=min_mtime)
-    except Exception as exc:
-        meta["session_transcript_error"] = f"transcript extract error: {exc}"
-        return None, meta
-
-    if isinstance(provider_meta, dict):
-        meta.update(provider_meta)
-
-    if not text or not text.strip():
-        meta.setdefault(
-            "session_transcript_error",
-            "no assistant text found in session transcript",
-        )
-        return None, meta
-
-    cleaned = text.strip()
-    round_err = _check_review_round_heading(cleaned, expected_round)
-    size_bytes = len(cleaned.encode("utf-8"))
-    size_ok = size_bytes >= min_bytes
-    profile_ok, profile_issues = (
-        (False, [round_err])
-        if round_err
-        else validate_artifact_content(cleaned, profile)
-    )
-    if not size_ok or not profile_ok:
-        problems: List[str] = []
-        if not size_ok:
-            problems.append(
-                f"transcript output too small: {size_bytes} bytes < min_bytes {min_bytes}"
-            )
-        problems.extend(profile_issues)
-        meta["session_transcript_error"] = "; ".join(problems)
-        return None, meta
-
-    meta["session_transcript_ok"] = True
-    meta["size_bytes"] = size_bytes
-    meta["size_ok"] = True
-    meta["profile_ok"] = True
-    meta["profile_issues"] = []
-    return cleaned, meta
 
 
 def _evaluate_existing_artifact(

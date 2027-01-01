@@ -1,9 +1,8 @@
 """Dependency-inversion ports (Protocols) for the self-contained orchestrator.
 
 The orchestrator core depends only on these stdlib Protocols. Concrete
-implementations (e.g., Herdr or Rex terminal backend, adapter transcript
-extractor) are injected from the outer composition root (`hitchmesh/wiring.py`
-via `hitchmesh/cli.py`).
+implementations (e.g., Herdr or Rex terminal backend) are injected from the
+outer composition root (`hitchmesh/wiring.py` via `hitchmesh/cli.py`).
 """
 
 from __future__ import annotations
@@ -71,16 +70,7 @@ class TerminalBackend(Protocol):
     ) -> Tuple[Optional[Dict[str, Dict[str, int]]], Optional[str]]: ...
 
 
-class TranscriptProvider(Protocol):
-    """Optional port for Priority-2 session transcript extraction."""
-
-    def extract(
-        self, addr: str, *, min_mtime: Optional[float] = None
-    ) -> Tuple[Optional[str], Dict[str, Any]]: ...
-
-
 _TERMINAL_BACKEND: Optional[TerminalBackend] = None
-_TRANSCRIPT_PROVIDER: Optional[TranscriptProvider] = None
 
 
 def set_terminal_backend(backend: Optional[TerminalBackend]) -> None:
@@ -106,14 +96,3 @@ def get_current_terminal_id() -> Optional[str]:
         return backend.current_terminal_id()
     val = os.environ.get("HC_TERMINAL_ID")
     return val if val else None
-
-
-def set_transcript_provider(provider: Optional[TranscriptProvider]) -> None:
-    """Register (or clear) the optional Priority-2 TranscriptProvider."""
-    global _TRANSCRIPT_PROVIDER
-    _TRANSCRIPT_PROVIDER = provider
-
-
-def get_transcript_provider() -> Optional[TranscriptProvider]:
-    """Return the configured TranscriptProvider, or None if not wired."""
-    return _TRANSCRIPT_PROVIDER

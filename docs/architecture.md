@@ -82,7 +82,7 @@ flowchart TD
 依赖约束：
 
 - `skills/` 不得包含核心引擎代码，仅通过 `PATH` 中的 `hm` 与控制面交互。
-- `hitchmesh/orchestrator/` 仅依赖 Python 标准库与包内子模块，严禁反向导入同级 `hitchmesh.*`（由 `tests/test_optional_deps.py` 强制验证）；外部能力通过 `ports.py`（`TerminalBackend`、`TranscriptProvider`）与 `hooks.py`（`LifecycleHook`）端口协议由组合根 `hitchmesh/wiring.py` 注入，缺失可选模块时静默告警并降级。
+- `hitchmesh/orchestrator/` 仅依赖 Python 标准库与包内基础模块（`compat` / `config` / `paths`），严禁反向导入后端或可选模块（由 `tests/test_optional_deps.py` 强制验证）；终端控制面通过 `ports.py`（`TerminalBackend`）由组合根 `hitchmesh/wiring.py` 注入。`hooks.py` 保留空 `LifecycleHook` 事件协议供外部按需扩展，默认不注册 `bundle` / `case_store` 归档钩子。
 - `hitchmesh/` 内部所有模块间调用均为 Python `import`，禁止以 `subprocess` 拼接仓内脚本路径。
 - 对 `herdr-core`（`hc`）的所有外部子进程调用收敛在 `hitchmesh/herdr.py`。
 - 对旧 `hc-*` 契约的读兼容逻辑收敛在 `hitchmesh/compat.py` 与 Mod 的单一辅助函数（`orchestrator/` 本身仅消费规范新契约，活终端 `hc.*` 标签经 `herdr.py` 兼容）。
@@ -109,8 +109,8 @@ flowchart TD
 一次典型多 Agent 任务的数据流分为 4 个阶段：
 
 1. **编排启动**：调用方执行 `hm init` 与 `hm spawn`，`hitchmesh/cli.py` 先调用 `wiring.configure_default_orchestrator()` 注入默认实现，随后 `hitchmesh/orchestrator/` 在 `<repo>/.hm-runs/<task-id>/`（非 Git 目录回退到 `${XDG_RUNTIME_DIR:-/tmp}/hm-runs/<task-id>/`）写入 `meta.json`，更新全局索引 `${XDG_STATE_HOME:-~/.local/state}/hitchmesh/index.json`，并经 `TerminalBackend`（默认 `wiring.HerdrTerminalBackend` → `herdr.py`）调用 `hc run` 启动子 Agent 终端，打上 `hm.task` / `hm.role` / `hm.parent` / `hm.worker` / `hm.round` 标签。
-2. **运行时会话捕获与只读 review 自动落盘**：子 Agent 在 `hc` 终端启动后，已安装的运行时接入资产（`agy` 的 `hook.sh`、`pi` 的 `extension.ts`）读取 `HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET`，将 `{agent, session_id, ...}` 原子写入 `${XDG_CACHE_HOME:-~/.cache}/hitchmesh/sessions/<sock_hash>__<terminal_id>.json`。对于由 `hm spawn --role review` 注入 `HM_ROLE=review` 与 `HM_RUN_DIR` 的只读评审终端，轮次结束时经 `agy` `Stop` Hook 或 `pi` `agent_end` Extension 自动将本轮最终 assistant 回复原子落盘至 `<HM_RUN_DIR>/review-r<N>.md`；`hm wait` 按「磁盘新鲜产物 → `TranscriptProvider`（默认 `wiring.AdapterTranscriptProvider`）结构化提取 → `hc read` 终端抓屏」三级兜底收敛（见 [ADR-0005](adr/0005-review-hook-auto-dump.md)）；当 `features.transcript_extract: false`、`HM_TRANSCRIPT_EXTRACT=0`、`HM_DISABLED_ADAPTERS` 禁用对应 agent 或未注入 `TranscriptProvider` 时自动跳过 Tier-2 并降级至终端抓屏。
-3. **打包与归档**：任务推进或收尾时，`wiring.ArchiveLifecycleHook` 按 opt-in 开关（`is_archive_enabled()`）懒加载可选模块 `bundle.py` 与 `case_store.py`（模块缺失或执行失败仅输出 warning 并跳过，不阻塞核心编排）。启用后，`bundle.py` 调用 `session.py` 查询活终端对应的会话 ID 并写入运行目录的 `sessions.json`，随后遍历 Adapter 注册表提取完整会话记录，产出包含 `case.json`（含 `hitchmesh` 版本元信息）的案例包；`case_store.py` 负责落本地暂存、经 `rclone` 上传远端并同步本地台账。
+2. **运行时会话捕获与只读 review 自动落盘**：子 Agent 在 `hc` 终端启动后，已安装的运行时接入资产（`agy` 的 `hook.sh`、`pi` 的 `extension.ts`）读取 `HC_TERMINAL_ID` 与 `HC_TERMINAL_SOCKET`，将 `{agent, session_id, ...}` 原子写入 `${XDG_CACHE_HOME:-~/.cache}/hitchmesh/sessions/<sock_hash>__<terminal_id>.json`。对于由 `hm spawn --role review` 注入 `HM_ROLE=review` 与 `HM_RUN_DIR` 的只读评审终端，轮次结束时经 `agy` `Stop` Hook 或 `pi` `agent_end` Extension 自动将本轮最终 assistant 回复原子落盘至 `<HM_RUN_DIR>/review-r<N>.md`；`hm wait` 按「磁盘新鲜产物 → `hc read` 终端抓屏」两级兜底收敛（不耦合 `session.py` 或 `adapters/`）。
+3. **打包与归档（独立 CLI 工具）**：`session.py`、`bundle.py` 与 `case_store.py` 仅作为独立外围 CLI 工具保留（`hm session` / `hm bundle` / `hm case`），默认不挂入 `orchestrator/` 生命周期钩子。手动执行时，`bundle.py` 调用 `session.py` 查询活终端对应的会话 ID 并写入运行目录的 `sessions.json`，随后遍历 Adapter 注册表提取完整会话记录，产出包含 `case.json`（含 `hitchmesh` 版本元信息）的案例包；`case_store.py` 负责落本地暂存、经 `rclone` 上传远端并同步本地台账。
 4. **桌面端可视化**：`mods/hitchmesh-handoff` 在 `herdr-app` 内读取全局任务索引、运行目录产物与活终端标签，将任务树、轮次与评审结论呈现到侧边面板。
 
 ## 4. Adapter 协议与扩展方式
@@ -188,8 +188,8 @@ class Adapter(Protocol):
 
 | 配置 / 环境变量 | 默认值 | 优先级与行为说明 |
 | --- | --- | --- |
-| `features.archive` / `HM_ARCHIVE` / `HM_NO_ARCHIVE` | `false`（opt-in） | 优先级：`HM_NO_ARCHIVE=1`（含旧 `HC_SUBAGENT_NO_ARCHIVE=1`）或 `hm cleanup --no-archive` 强制关闭 > `HM_ARCHIVE=1/0` > `config.json` 中 `features.archive` > `config.json` 存在 `case_store` 节（或旧 `hc-case-store/config.json` 存在）自动启用 > 默认关闭 |
-| `features.transcript_extract` / `HM_TRANSCRIPT_EXTRACT` | `true` | 优先级：`HM_TRANSCRIPT_EXTRACT=1/0` > `config.json` 中 `features.transcript_extract` > 默认开启；关闭时跳过 Tier-2 Session Transcript 提取并降级至终端抓屏 |
+| `features.archive` / `HM_ARCHIVE` / `HM_NO_ARCHIVE` | `false` | 保留为配置节兼容字段；核心编排默认不再挂载 `bundle` / `case_store` 归档钩子 |
+| `features.transcript_extract` / `HM_TRANSCRIPT_EXTRACT` | — | 已从核心编排移除（`hm wait` 不再挂载 Tier-2 Session Transcript 提取） |
 | `HM_DISABLED_ADAPTERS` | 空 | 逗号分隔的 Adapter 名单（如 `agy,pi`），命中后 `adapters.get_adapter` / `list_adapters` 忽略对应 Adapter |
 | `HC_BIN` | `PATH` 中的 `hc` | 覆写 `hitchmesh/herdr.py`（`find_hc_bin` / `resolve_hc_bin`）调用的 `herdr-core` 可执行文件路径 |
 

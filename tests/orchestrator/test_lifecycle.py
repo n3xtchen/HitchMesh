@@ -10,7 +10,7 @@ from unittest import mock
 
 import pytest
 
-from hitchmesh import herdr, orchestrator, wiring
+from hitchmesh import herdr, orchestrator
 from hitchmesh.orchestrator import cli_builder, workspace
 
 from .conftest import cp, run_wait_cli
@@ -26,7 +26,6 @@ def test_init_writes_adr004_task_md_and_meta(
     out = io.StringIO()
     with (
         redirect_stdout(out),
-        mock.patch.object(wiring, "soft_register_task"),
         mock.patch.object(workspace, "collect_hitchmesh_version", return_value={"commit": "abc"}),
     ):
         rc = orchestrator.main(

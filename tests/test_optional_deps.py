@@ -15,7 +15,7 @@ import pytest
 from hitchmesh import adapters, orchestrator, wiring
 from hitchmesh.adapters.agy import AgyAdapter
 from hitchmesh.adapters.pi import PiAdapter
-from hitchmesh.orchestrator import artifacts, hooks
+from hitchmesh.orchestrator import hooks
 
 
 def _write_config(tmp_path: Path, payload: dict) -> Path:
@@ -134,60 +134,6 @@ def test_orchestrator_requires_configured_backend_and_accepts_custom_backend(
         orchestrator.set_terminal_backend(prev_backend)
 
 
-@pytest.mark.parametrize(
-    ("cfg_payload", "env_vars", "expected"),
-    [
-        ({}, {}, False),
-        ({"case_store": {"rclone_remote": ""}}, {}, True),
-        ({"case_store": {"rclone_remote": ""}, "features": {"archive": False}}, {}, False),
-        ({"features": {"archive": True}}, {}, True),
-        ({"features": {"archive": False}}, {"HM_ARCHIVE": "1"}, True),
-        ({"features": {"archive": True}}, {"HM_ARCHIVE": "0"}, False),
-        ({"features": {"archive": True}}, {"HM_ARCHIVE": "1", "HM_NO_ARCHIVE": "1"}, False),
-    ],
-)
-def test_is_archive_enabled_precedence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    cfg_payload: dict,
-    env_vars: dict[str, str],
-    expected: bool,
-) -> None:
-    cfg = _write_config(tmp_path, cfg_payload)
-    monkeypatch.setenv("HM_CONFIG", str(cfg))
-    for key in ("HM_ARCHIVE", "HM_NO_ARCHIVE"):
-        monkeypatch.delenv(key, raising=False)
-    for key, val in env_vars.items():
-        monkeypatch.setenv(key, val)
-
-    assert wiring.is_archive_enabled() is expected
-
-
-def test_archive_hooks_degrade_gracefully_when_optional_modules_missing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("HM_ARCHIVE", "1")
-    monkeypatch.delenv("HM_NO_ARCHIVE", raising=False)
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-
-    def _raise_import_error(name: str):
-        raise ImportError(f"optional module missing: {name}")
-
-    monkeypatch.setattr(wiring.importlib, "import_module", _raise_import_error)
-    try:
-        hooks.clear_hooks()
-        hooks.register_hook(wiring.ArchiveLifecycleHook())
-
-        hooks.emit_task_init(task_id="t1", run_dir=run_dir)
-        hooks.emit_worker_spawn(task_id="t1", cwd=str(tmp_path), run_dir=run_dir, role="dev")
-        result = hooks.emit_task_cleanup(task_id="t1", cwd=str(tmp_path), run_dir=run_dir)
-        assert result is None
-    finally:
-        hooks.clear_hooks()
-
-
 def test_custom_lifecycle_hook_and_fault_isolation(tmp_path: Path) -> None:
     events: list[str] = []
 
@@ -262,116 +208,6 @@ def test_adapter_extract_degrades_gracefully_on_missing_extract_module(
     assert PiAdapter().extract_last_assistant_text("sess-1") is None
 
 
-@pytest.mark.parametrize(
-    ("cfg_payload", "env_vars", "expected"),
-    [
-        ({}, {}, True),
-        ({"features": {"transcript_extract": False}}, {}, False),
-        ({"features": {"transcript_extract": False}}, {"HM_TRANSCRIPT_EXTRACT": "1"}, True),
-        ({"features": {"transcript_extract": True}}, {"HM_TRANSCRIPT_EXTRACT": "0"}, False),
-    ],
-)
-def test_is_transcript_extract_enabled_precedence(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    cfg_payload: dict,
-    env_vars: dict[str, str],
-    expected: bool,
-) -> None:
-    cfg = _write_config(tmp_path, cfg_payload)
-    monkeypatch.setenv("HM_CONFIG", str(cfg))
-    monkeypatch.delenv("HM_TRANSCRIPT_EXTRACT", raising=False)
-    for key, val in env_vars.items():
-        monkeypatch.setenv(key, val)
-
-    assert artifacts.is_transcript_extract_enabled() is expected
-
-
-@pytest.mark.parametrize(
-    "disable_mode",
-    ["env_feature", "config_feature", "disabled_adapter"],
-)
-def test_wait_falls_back_to_terminal_read_when_transcript_extract_disabled(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    disable_mode: str,
-) -> None:
-    wiring.configure_default_orchestrator()
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    valid_report = (
-        "# Review Report - Round 1\n\n"
-        "- verdict: `PASS`\n"
-        "- blocking_issues: `0`\n\n"
-        "## Summary\n" + "All checks passed cleanly via fallback terminal read. " * 3 + "\n"
-    )
-    idle_resp = _cp(stdout=json.dumps({"state": "live", "status": {"state": "idle"}}))
-
-    monkeypatch.delenv("HM_TRANSCRIPT_EXTRACT", raising=False)
-    monkeypatch.delenv("HM_DISABLED_ADAPTERS", raising=False)
-
-    if disable_mode == "env_feature":
-        cfg = _write_config(tmp_path, {})
-        monkeypatch.setenv("HM_CONFIG", str(cfg))
-        monkeypatch.setenv("HM_TRANSCRIPT_EXTRACT", "0")
-    elif disable_mode == "config_feature":
-        cfg = _write_config(tmp_path, {"features": {"transcript_extract": False}})
-        monkeypatch.setenv("HM_CONFIG", str(cfg))
-    else:
-        cfg = _write_config(tmp_path, {})
-        monkeypatch.setenv("HM_CONFIG", str(cfg))
-        monkeypatch.setenv("HM_DISABLED_ADAPTERS", "agy")
-
-    agy_adapter = adapters.get_adapter("agy", include_disabled=True)
-    assert agy_adapter is not None
-
-    out = io.StringIO()
-    with (
-        redirect_stdout(out),
-        mock.patch.object(
-            wiring.herdr,
-            "get_caller_info",
-            return_value={"labels": {"hm.role": "review"}},
-        ),
-        mock.patch.object(
-            wiring.herdr,
-            "run_cmd",
-            side_effect=[idle_resp, _cp(stdout=valid_report)],
-        ) as m_cmd,
-        mock.patch.object(
-            wiring.session,
-            "validate_record",
-            return_value=({"agent": "agy", "session_id": "conv-123"}, ""),
-        ),
-        mock.patch.object(
-            agy_adapter,
-            "extract_last_assistant_text",
-            side_effect=AssertionError("should not invoke agy transcript extractor"),
-        ),
-    ):
-        rc = orchestrator.main(
-            [
-                "wait",
-                "--terminal",
-                "trev",
-                "--run-dir",
-                str(run_dir),
-                "--expect",
-                "review-r1.md",
-                "--since",
-                "1000",
-                "--json",
-            ]
-        )
-
-    assert rc == 0
-    payload = json.loads(out.getvalue())
-    assert payload["captured"] is True
-    assert payload["checks"]["capture_source"] == "terminal_read"
-    assert m_cmd.call_count == 2
-    assert "verdict: `PASS`" in (run_dir / "review-r1.md").read_text(encoding="utf-8")
-
-
 def test_herdr_run_cmd_honors_hc_bin_override(monkeypatch: pytest.MonkeyPatch) -> None:
     from hitchmesh import herdr
 
@@ -411,26 +247,6 @@ def test_assert_safe_rmtree_target_blocks_git_and_unmarked_custom_dirs(
     managed = tmp_path / ".hm-runs" / "demo-task"
     managed.mkdir(parents=True)
     orchestrator.assert_safe_rmtree_target(managed)
-
-
-def test_is_archive_enabled_honors_legacy_case_store_config(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    for key in (
-        "HM_CONFIG",
-        "HM_ARCHIVE",
-        "HM_NO_ARCHIVE",
-        "HC_CASE_STORE_CONFIG",
-        "HC_SUBAGENT_CONFIG",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    legacy_cs = tmp_path / "hc-case-store" / "config.json"
-    legacy_cs.parent.mkdir(parents=True)
-    legacy_cs.write_text(json.dumps({"rclone_remote": "gd:cases"}), encoding="utf-8")
-
-    assert wiring.is_archive_enabled() is True
 
 
 def test_spawn_no_session_counts_as_override_and_skips_auto_template(
@@ -523,64 +339,3 @@ def test_upsert_run_index_concurrent_updates_preserve_all_entries(
     data = json.loads(index_file.read_text(encoding="utf-8"))
     found_ids = {item["task_id"] for item in data["runs"]}
     assert found_ids == {f"task-{i}" for i in range(16)}
-
-
-def test_soft_archive_hooks_real_bundle_and_case_store_contracts(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Verify soft_register_task / soft_bind_task / soft_archive_task match real CLI contracts without stdout pollution."""
-    state_dir = tmp_path / "cases-state"
-    cfg_path = _write_config(
-        tmp_path,
-        {
-            "case_store": {
-                "rclone_remote": "",
-                "state_dir": str(state_dir),
-                "with_diff": False,
-            },
-            "features": {"archive": True},
-        },
-    )
-    monkeypatch.setenv("HM_CONFIG", str(cfg_path))
-    monkeypatch.setenv("HM_ARCHIVE", "1")
-    monkeypatch.delenv("HM_NO_ARCHIVE", raising=False)
-
-    workdir = tmp_path / "proj"
-    run_dir = workdir / ".hm-runs" / "hook-smoke"
-    run_dir.mkdir(parents=True)
-    (run_dir / "task.md").write_text("# Task: hook-smoke\n", encoding="utf-8")
-    (run_dir / "meta.json").write_text(
-        json.dumps({"task_id": "hook-smoke", "project": "proj", "scope": "project"}),
-        encoding="utf-8",
-    )
-
-    out = io.StringIO()
-    err = io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        wiring.soft_register_task(
-            task_id="hook-smoke",
-            run_dir=run_dir,
-            repo_root=workdir,
-            project="proj",
-            scope="project",
-        )
-        with mock.patch("hitchmesh.bundle.query_hc_ls", return_value=[]):
-            wiring.soft_bind_task(
-                task_id="hook-smoke",
-                cwd=str(workdir),
-                run_dir=run_dir,
-            )
-            case_id = wiring.soft_archive_task(
-                task_id="hook-smoke",
-                cwd=str(workdir),
-                run_dir=run_dir,
-            )
-
-    # None of the soft hooks should leak output onto caller stdout or emit argument/attribute errors.
-    assert out.getvalue() == ""
-    assert err.getvalue() == ""
-    assert (state_dir / "registry.jsonl").is_file()
-    assert "hook-smoke" in (state_dir / "registry.jsonl").read_text(encoding="utf-8")
-    assert case_id is not None and "hook-smoke" in case_id
-    assert (state_dir / "spool" / case_id).is_dir()

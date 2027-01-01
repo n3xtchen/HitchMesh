@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from hitchmesh import adapters, herdr, orchestrator, session, wiring
+from hitchmesh import herdr, orchestrator
 from hitchmesh.orchestrator import workspace
 
 from .conftest import cp, run_wait_cli
@@ -277,8 +277,6 @@ def test_spawn_review_writes_terminal_pointer_and_hides_from_artifacts(
             return_value={"address": "t-rev9", "state": "live", "first_message": {"sent": True}},
         ),
         mock.patch.object(workspace, "upsert_run_index"),
-        mock.patch.object(wiring, "soft_register_task"),
-        mock.patch.object(wiring, "soft_bind_task"),
     ):
         rc = orchestrator.main(
             [
@@ -324,7 +322,7 @@ def test_hc_run_supports_env_probing() -> None:
         assert herdr._hc_run_supports_env() is False
 
 
-def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_freshness(
+def test_wait_canonical_tid_absolute_expect_pointer_cleanup(
     review_env_fixture: tuple[Path, Path, Path],
 ) -> None:
     _, run_dir, _ = review_env_fixture
@@ -340,10 +338,12 @@ def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_fresh
     seen_pointer_during_wait: list[str] = []
 
     def fake_run_cmd(cmd: list[str], check: bool = True) -> subprocess.CompletedProcess[str]:
-        ptr_file = run_dir / ".review-target.t18w"
-        if ptr_file.is_file():
-            seen_pointer_during_wait.append(ptr_file.read_text(encoding="utf-8").strip())
-        return idle_resp
+        if cmd[:2] == ["hc", "wait"]:
+            ptr_file = run_dir / ".review-target.t18w"
+            if ptr_file.is_file():
+                seen_pointer_during_wait.append(ptr_file.read_text(encoding="utf-8").strip())
+            return idle_resp
+        return cp(stdout=valid_r2)
 
     with (
         mock.patch.object(
@@ -352,16 +352,6 @@ def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_fresh
             return_value={"address": "t18w", "state": "live", "labels": {"hm.role": "review"}},
         ),
         mock.patch.object(herdr, "run_cmd", side_effect=fake_run_cmd),
-        mock.patch.object(
-            session,
-            "validate_record",
-            return_value=({"agent": "agy", "session_id": "conv-r2"}, ""),
-        ) as m_val,
-        mock.patch.object(
-            adapters.get_adapter("agy"),
-            "extract_last_assistant_text",
-            return_value=valid_r2,
-        ) as m_ext,
     ):
         rc, out, _ = run_wait_cli(
             [
@@ -376,15 +366,13 @@ def test_wait_canonical_tid_absolute_expect_pointer_cleanup_and_transcript_fresh
         )
     assert rc == 0
     payload = json.loads(out)
-    assert payload["checks"]["capture_source"] == "session_transcript"
+    assert payload["checks"]["capture_source"] == "terminal_read"
     assert seen_pointer_during_wait == ["review-r2.md"]
-    assert m_val.call_args.args[0] == "t18w"
-    assert m_ext.call_args.kwargs.get("min_mtime") == 1500.0
     assert not (run_dir / ".review-target.t18w").exists()
     assert not (run_dir / ".review-target.review-demo").exists()
 
 
-def test_wait_three_tier_priority_disk_transcript_terminal(
+def test_wait_two_tier_priority_disk_and_terminal_read(
     review_env_fixture: tuple[Path, Path, Path],
 ) -> None:
     _, run_dir, _ = review_env_fixture
@@ -403,7 +391,6 @@ def test_wait_three_tier_priority_disk_transcript_terminal(
     with (
         mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
         mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd,
-        mock.patch.object(session, "validate_record") as m_sess,
     ):
         rc, out, _ = run_wait_cli(
             [
@@ -423,23 +410,16 @@ def test_wait_three_tier_priority_disk_transcript_terminal(
     assert d1["checks"]["capture_source"] == "disk"
     assert d1["captured"] is False
     assert m_cmd.call_count == 1
-    m_sess.assert_not_called()
 
-    # Tier 2 (agy)
+    # Tier 2 fallback: terminal_read via hc read
     p1.unlink()
     with (
         mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-        mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd2,
         mock.patch.object(
-            session,
-            "validate_record",
-            return_value=({"agent": "agy", "session_id": "conv-123"}, ""),
-        ),
-        mock.patch.object(
-            adapters.get_adapter("agy"),
-            "extract_last_assistant_text",
-            return_value=valid_report,
-        ),
+            herdr,
+            "run_cmd",
+            side_effect=[idle_resp, cp(stdout=valid_report)],
+        ) as m_cmd2,
     ):
         rc2, out2, _ = run_wait_cli(
             [
@@ -457,87 +437,11 @@ def test_wait_three_tier_priority_disk_transcript_terminal(
     assert rc2 == 0
     d2 = json.loads(out2)
     assert d2["captured"] is True
-    assert d2["checks"]["capture_source"] == "session_transcript"
-    assert d2["checks"]["session_agent"] == "agy"
-    assert m_cmd2.call_count == 1
+    assert d2["checks"]["capture_source"] == "terminal_read"
+    assert m_cmd2.call_count == 2
     assert "verdict: `PASS`" in p1.read_text(encoding="utf-8")
 
-    # Tier 2 (pi)
-    p1.unlink()
-    with (
-        mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-        mock.patch.object(herdr, "run_cmd", return_value=idle_resp) as m_cmd_pi,
-        mock.patch.object(
-            session,
-            "validate_record",
-            return_value=({"agent": "pi", "session_id": "pi-sess-456"}, ""),
-        ),
-        mock.patch.object(
-            adapters.get_adapter("pi"),
-            "extract_last_assistant_text",
-            return_value=valid_report,
-        ),
-    ):
-        rc_pi, out_pi, _ = run_wait_cli(
-            [
-                "--terminal",
-                "trev-pi",
-                "--run-dir",
-                str(run_dir),
-                "--expect",
-                "review-r1.md",
-                "--since",
-                "1000",
-                "--json",
-            ]
-        )
-    assert rc_pi == 0
-    d_pi = json.loads(out_pi)
-    assert d_pi["checks"]["capture_source"] == "session_transcript"
-    assert d_pi["checks"]["session_agent"] == "pi"
-    assert m_cmd_pi.call_count == 1
-
-    # Tier 3 fallback: invalid transcript falls back to hc read
-    p1.unlink()
-    with (
-        mock.patch.object(herdr, "get_caller_info", return_value={"labels": {"hm.role": "review"}}),
-        mock.patch.object(
-            herdr,
-            "run_cmd",
-            side_effect=[idle_resp, cp(stdout=valid_report)],
-        ) as m_cmd3,
-        mock.patch.object(
-            session,
-            "validate_record",
-            return_value=({"agent": "agy", "session_id": "conv-bad"}, ""),
-        ),
-        mock.patch.object(
-            adapters.get_adapter("agy"),
-            "extract_last_assistant_text",
-            return_value="Incomplete draft without verdict line " * 5,
-        ),
-    ):
-        rc3, out3, _ = run_wait_cli(
-            [
-                "--terminal",
-                "trev1",
-                "--run-dir",
-                str(run_dir),
-                "--expect",
-                "review-r1.md",
-                "--since",
-                "1000",
-                "--json",
-            ]
-        )
-    assert rc3 == 0
-    d3 = json.loads(out3)
-    assert d3["captured"] is True
-    assert d3["checks"]["capture_source"] == "terminal_read"
-    assert m_cmd3.call_count == 2
-    assert "verdict: `PASS`" in p1.read_text(encoding="utf-8")
-
-    # Both Tier 2 and Tier 3 fail -> refuses to overwrite existing stale file
+    # Terminal read validation fails -> refuses to overwrite existing stale file
     stale_content = "# Old Stale Content\n- verdict: `PASS`\n" + "old " * 30 + "\n"
     p1.write_text(stale_content, encoding="utf-8")
     os.utime(p1, (500.0, 500.0))
@@ -548,13 +452,8 @@ def test_wait_three_tier_priority_disk_transcript_terminal(
             "run_cmd",
             side_effect=[idle_resp, cp(stdout="still invalid without verdict " * 5)],
         ),
-        mock.patch.object(
-            session,
-            "validate_record",
-            return_value=(None, "no session record"),
-        ),
     ):
-        rc4, out4, _ = run_wait_cli(
+        rc3, out3, _ = run_wait_cli(
             [
                 "--terminal",
                 "trev1",
@@ -568,7 +467,7 @@ def test_wait_three_tier_priority_disk_transcript_terminal(
                 "--json",
             ]
         )
-    assert rc4 == 1
-    d4 = json.loads(out4)
-    assert d4["reason"] == "capture_validation_failed"
+    assert rc3 == 1
+    d3 = json.loads(out3)
+    assert d3["reason"] == "capture_validation_failed"
     assert p1.read_text(encoding="utf-8") == stale_content

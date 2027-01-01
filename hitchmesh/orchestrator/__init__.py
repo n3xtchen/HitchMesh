@@ -2,11 +2,11 @@
 
 Layered architecture (reuses shared `compat`/`config`/`paths`; decoupled from backends & optional modules):
   - common.py:      Shared constants, config/path wrappers, LauncherError, and atomic I/O
-  - ports.py:       Dependency-inversion Protocols (TerminalBackend, TranscriptProvider)
+  - ports.py:       Dependency-inversion Protocol (TerminalBackend)
   - hooks.py:       LifecycleHook Protocol and non-blocking event dispatcher
   - workspace.py:   Task runtime dir resolution, meta.json, global index.json, scan_run_entries, task.md
   - cli_builder.py: Config loading, caller CLI/model inference, and multi-CLI argv builders
-  - artifacts.py:   Freshness/profile validation and injected TranscriptProvider extraction
+  - artifacts.py:   Freshness/profile validation and terminal-read review fallback
   - commands/:      Individual subcommand handlers (init, spawn, wait, status, cleanup, list, prune)
   - parser.py:      CLI argparse definition and `main()` entrypoint
 """
@@ -16,7 +16,7 @@ from __future__ import annotations
 from typing import Any, Optional, Sequence
 
 from . import artifacts, cli_builder, common, hooks, parser, ports, workspace
-from .artifacts import is_transcript_extract_enabled, validate_artifact_content
+from .artifacts import validate_artifact_content
 from .cli_builder import (
     build_cli_command,
     detect_caller_cli_and_model,
@@ -68,12 +68,9 @@ from .hooks import (
 from .parser import build_parser, main
 from .ports import (
     TerminalBackend,
-    TranscriptProvider,
     get_current_terminal_id,
     get_terminal_backend,
-    get_transcript_provider,
     set_terminal_backend,
-    set_transcript_provider,
 )
 from .workspace import (
     TMP_RUNS_ROOT,
@@ -103,14 +100,11 @@ _UNSET = object()
 def configure(
     *,
     backend: Any = _UNSET,
-    transcript_provider: Any = _UNSET,
     lifecycle_hooks: Optional[Sequence[LifecycleHook]] = None,
 ) -> None:
     """Wire external implementations into the self-contained orchestrator."""
     if backend is not _UNSET:
         set_terminal_backend(backend)
-    if transcript_provider is not _UNSET:
-        set_transcript_provider(transcript_provider)
     if lifecycle_hooks is not None:
         clear_hooks()
         for hook in lifecycle_hooks:
@@ -129,12 +123,9 @@ __all__ = [
     # Wiring & Ports
     "configure",
     "TerminalBackend",
-    "TranscriptProvider",
     "set_terminal_backend",
     "get_terminal_backend",
     "get_current_terminal_id",
-    "set_transcript_provider",
-    "get_transcript_provider",
     # Entrypoints
     "build_parser",
     "main",
@@ -156,7 +147,6 @@ __all__ = [
     "emit_worker_spawn",
     "emit_task_cleanup",
     "is_feature_enabled",
-    "is_transcript_extract_enabled",
     # Public helpers & constants
     "SUPPORTED_CLIS",
     "SUPPORTED_ROLES",
